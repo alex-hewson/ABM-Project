@@ -397,7 +397,7 @@ model that matches the stylised facts, with no crash needed.
   them hit the same side, so real queues must mostly shrink in another way: cancellations, or
   occasional trades far larger than the median. In the model every order is cancelled at the same
   rate (δ = 0.025 per step) wherever it sits. How queues at the best price empty: **[Open]**.
-- **Open after the trial:** whether to keep setup 84, and at which λ₀: **[Open]**.
+- **Open after the trial:** whether to keep setup 84, and at which λ₀. Settled in D46: dropped.
 
 ---
 
@@ -447,3 +447,49 @@ model that matches the stylised facts, with no crash needed.
   The splitters do not stop the "both ways" setups freezing at λ₀ = 7: the depth falls to the floor,
   every order sits at the best price, and unit market orders cannot empty a queue of about 680. Setup
   84 at λ₀ = 5 moves the mid-price on 2.9% of trades with the spread at one tick 81% of the time.
+- **Trial results** (30 November 2026; all 20 jobs; `results/volatility_splitting_sweep/`:
+  `summary.csv`, `hurst.png`, `response.png`). All with the splitting takers, on the mid-price, in
+  trade time:
+
+  | providers | λ₀ | κ₁₀₀ / κ₁₀₀₀ | H(10) / H(1,000) | ρ₁₀₀ | mid moves | spread | at one tick | queue | depth at the floor | tests passed |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | fixed depth | 100 | 2.8 / 4.6 | 0.36 / 0.51 | −0.24 | 56% | 19.7 | 0% | 2 | | (a), (b) |
+  | fixed depth | 10 | 2.8 / 4.2 | 0.33 / 0.49 | −0.27 | 12% | 1.98 | 27% | 15 | | (a), (b) |
+  | fixed depth | 7 | 2.8 / 4.0 | 0.34 / 0.48 | −0.30 | 6.1% | 1.42 | 59% | 26 | | (a), (b) |
+  | fixed depth | 5 | 5.9 / 3.8 | 0.40 / 0.47 | −0.21 | 1.2% | 1.08 | 92% | 39 | | (a), (b) |
+  | setup 105 | 100 | 3.6 / 18.7 | 0.37 / 0.53 | −0.24 | 55% | 19.6 | 0% | 2 | 0% | (a), (b) |
+  | setup 105 | 10 | 5.2 / 8.4 | 0.33 / 0.50 | −0.26 | 7.3% | 1.62 | 57% | 48 | 36% | (b) |
+  | setup 21 | 100 | 4.4 / 5.4 | 0.37 / 0.46 | −0.26 | 54% | 19.8 | 0% | 2 | 0% | (b) |
+  | setup 35 | 100 | 5.6 / 8.3 | 0.36 / 0.47 | −0.24 | 54% | 19.8 | 0% | 2 | 0% | (b) |
+  | setup 35 | 10 | 642 / 966 | 0.35 / 0.35 | −0.05 | 0.09% | 1.01 | 100% | 674 | 99% | (c) |
+  | setup 84 | 100 | 3.4 / 4.8 | 0.37 / 0.51 | −0.24 | 57% | 21.8 | 0% | 2 | 0% | (a), (b) |
+  | setup 84 | 10 | 3.1 / 4.4 | 0.33 / 0.50 | −0.27 | 13% | 2.17 | 23% | 13 | 0% | (a), (b) |
+  | setup 84 | 7 | 3.1 / 4.1 | 0.33 / 0.48 | −0.29 | 7.5% | 1.55 | 51% | 23 | 0% | (a), (b) |
+  | setup 84 | 5 | 5.2 / 5.0 | 0.36 / 0.46 | −0.27 | 3.0% | 1.22 | 80% | 34 | 0% | (b) |
+  | E-mini | | 3.5 / 2.9 | 0.41 / 0.51 | −0.01 | 2.35% | 1.02 | 99% | 173 | | |
+
+  Setups 105, 21 and 35 at λ₀ = 7 and 5, and setup 21 at λ₀ = 10, froze completely: the depth sat at
+  the 1-tick floor in every step, the queue at the best price was 674 and the mid-price never moved,
+  so no price statistic can be computed. The sign autocorrelation at lag 1 is 0.41 in every run (the
+  E-mini: 0.45), as it depends only on the takers.
+- **Reading:**
+  - **No setup passes all three tests.** Every setup whose price moves passes (b) and fails (c), with
+    ρ₁₀₀ between −0.21 and −0.30.
+  - **Setup 84 behaves like fixed depth.** At every λ₀ its H(1,000), ρ₁₀₀ and H curve are within
+    about 0.03 of the control's at the same λ₀. At λ₀ = 5 the result of D40 is reversed: setup 84
+    fails (a) (κ₁₀₀ 5.2, κ₁₀₀₀ 5.0) and the control passes. Setup 84 at λ₀ = 5 is still the closest to
+    the E-mini on the mid-price moves (3.0%), the share at one tick (80%) and the queue (34).
+  - **The "both ways" setups freeze in narrow books, splitters or not.** Once the depth is at the
+    floor, unit market orders cannot empty a queue of 674, so the price stops and the measured
+    volatility stays at zero. Setup 105 at λ₀ = 10 spends 36% of steps at the floor and fails (a); setup
+    35 at λ₀ = 10 is almost frozen (99% of steps), and its pass of (c) comes from a price that hardly
+    moves.
+  - **At λ₀ = 100 the "both ways" setups slow the long-lag growth of the impact.** R(10,000) ÷ R(100)
+    is about 10 for the control, 9 for setup 105, 7 for setup 21 and 4 for setup 35 (the E-mini about
+    1.7), and setup 35's H levels off near 0.53–0.55 instead of overshooting to about 0.63. Depth that
+    narrows when the market is quiet and widens when it is volatile therefore works against the trend
+    of D44's problem 1, but only in wide books (spread about 20 ticks), and it fails (a) there.
+  - **The better H(1,000) comes from the splitters, not the providers:** 0.46–0.51 here against
+    0.23–0.31 for the same providers with random takers (D40, rerun in D43).
+- **Decided: setup 84 is dropped.** With the splitting takers it adds nothing to fixed-depth
+  providers in the books that matter (λ₀ = 5–10). This settles the open question of D40.
