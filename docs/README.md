@@ -11,6 +11,7 @@
 | [`volatility_provider/decisions.md`](volatility_provider/decisions.md) | Decisions D38–D40 and D46: trialling agents one at a time, the volatility provider, its trial results, the mean entry depth trial, and the volatility providers with splitting takers |
 | [`takers/decisions.md`](takers/decisions.md) | Decisions D41–D44: the liquidity takers' order flow, the autocorrelation of trade signs, order splitting, the per-trade mid-price and the response function |
 | [`providers/decisions.md`](providers/decisions.md) | Decisions D45 on: where the liquidity providers place their orders |
+| [`measurement_agents/decisions.md`](measurement_agents/decisions.md) | Decisions D47 on: every measure in the model as an agent of its own |
 | [`validation/`](validation/README.md) | The checks and numbers behind the decisions, and the comparison with the paper, one file per part. Section numbers run across the files; its `README.md` lists which file holds each |
 | [`figures/`](figures/) | The reproduced Figs. 2–4 shown in the main README |
 
