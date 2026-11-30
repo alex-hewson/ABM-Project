@@ -326,6 +326,18 @@ sbatch cluster/placement_sweep.slurm
 python -m experiments.placement_sweep collect
 ```
 
+### Volatility providers with splitting takers
+
+The fixed-depth control and the four volatility provider setups of the mean entry depth trial, at
+λ₀ = 100, 10, 7 and 5, run with the best order splitting takers (α = 1.6, N = 1, f = 0.85, q(t) off;
+`docs/volatility_provider/decisions.md`, D46):
+
+```
+python -m experiments.volatility_splitting_sweep list
+sbatch cluster/volatility_splitting_sweep.slurm
+python -m experiments.volatility_splitting_sweep collect
+```
+
 ### Value trader sweep
 
 Tries 48 combinations of value trader settings (share of takers, amount of news, mean error), plus a control

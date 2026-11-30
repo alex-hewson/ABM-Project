@@ -1,8 +1,9 @@
 # Decisions: volatility provider
 
 Decisions for the part of the project that trials agents one at a time, starting with providers that
-react to recent volatility (branch `volatility-provider`). Earlier decisions (D1–D37) are in
-`docs/decisions.md`; numbers carry on from there, so every D number stays unique.
+react to recent volatility (branch `volatility-provider`; D46 on branch `volatility-splitting`).
+Earlier decisions (D1–D37) are in `docs/decisions.md`; numbers carry on from there, so every D
+number stays unique. D41–D44 are in `docs/takers/decisions.md` and D45 in `docs/providers/decisions.md`.
 
 **[Assumed]** = own choice · **[Checked]** = verified against theory or tests · **[Open]** = not yet decided.
 
@@ -397,3 +398,52 @@ model that matches the stylised facts, with no crash needed.
   occasional trades far larger than the median. In the model every order is cancelled at the same
   rate (δ = 0.025 per step) wherever it sits. How queues at the best price empty: **[Open]**.
 - **Open after the trial:** whether to keep setup 84, and at which λ₀: **[Open]**.
+
+---
+
+**D46. Volatility providers with the splitting takers. [Assumed]**
+- **Why.** The volatility providers (D39, D40) have only been run with the paper's random takers
+  (q(t) on), and the splitting takers (D42) only with fixed-depth providers. Splitting gave the
+  E-mini's trade-sign autocorrelation, and in D40 setup 84 kept (a) at λ₀ = 5 where the fixed-depth
+  control lost it. The two were never run together. The result may be close to fixed depth, but it
+  could still be better. The volatility providers also react to the recent volatility of the
+  mid-price, which the splitters' persistent order flow changes, so their depth may behave
+  differently. In D40 the "both ways" setups froze in narrow books: once the price stopped moving,
+  their depth fell to the 1-tick floor and stayed there. Persistent order flow might keep the price
+  moving and stop this.
+- **Decided: the takers are the best splitting setup of D42:** α = 1.6, N = 1, f = 0.85, with q(t)
+  off for the other 15% of takers (also the splitting takers of D45).
+- **Decided: the providers of D40:** the fixed-depth control and volatility provider setups 105, 21,
+  35 (both ways) and 84 (outward only); their settings are in the D40 table.
+- **Decided: λ₀ = 100, 10, 7 and 5.** 100 links to the first trial (D39) and to D42's λ₀ = 100 runs;
+  7 is where the splitting results came closest to the E-mini; 10 and 5 bracket it, and λ₀ = 5 is
+  where setup 84 kept (a) in D40 while the control lost it.
+- **Everything else as before:** N_A = 500, 4 runs of 120,000 steps, the first 20,000 left out, on
+  the per-trade mid-price (D43). The control overlaps D42 at λ₀ = 100 and 7; it is run again so that
+  every result comes from the same code.
+- **Judging.** The D38 tests on the mid-price, set beside the E-mini on the sign autocorrelation
+  (D41), the response function and the mid-price moves (D44), the spread and its share at one tick,
+  and the queue at the best price. Also reported: the providers' mean depth and the share of steps it
+  spends at the 1-tick floor, to show a frozen book.
+- **Implementation** (`experiments/volatility_splitting_sweep.py`; `cluster/volatility_splitting_sweep.slurm`,
+  jobs 0–19; `tests/test_volatility_splitting.py`):
+  - `simulate` in `experiments/volatility_sweep.py` takes an optional `splitting`. With it, the
+    share f of the takers are splitters and the other takers have q(t) off; without it a run is
+    exactly as before (checked in a test).
+  - The Fig. 4 control cannot be combined with splitting, since it needs q(t).
+- **Preview before the trial** (one run of 15,000 steps each, the first 3,000 left out):
+
+  | providers | λ₀ | mean depth | steps at the floor | mid moves | spread | at one tick | queue |
+  |---|---|---|---|---|---|---|---|
+  | fixed depth | 7 | 7.0 | 0% | 5.9% | 1.41 | 60% | 26 |
+  | setup 105 | 7 | 1.0 | 100% | 0% | 1.00 | 100% | 677 |
+  | setup 21 | 7 | 1.0 | 100% | 0% | 1.00 | 100% | 677 |
+  | setup 35 | 7 | 1.0 | 100% | 0% | 1.00 | 100% | 676 |
+  | setup 84 | 7 | 7.6 | 0% | 7.1% | 1.51 | 53% | 23 |
+  | fixed depth | 5 | 5.0 | 0% | 1.2% | 1.09 | 91% | 39 |
+  | setup 84 | 5 | 5.8 | 0% | 2.9% | 1.20 | 81% | 34 |
+  | E-mini | | | | 2.35% | 1.02 | 99% | 173 |
+
+  The splitters do not stop the "both ways" setups freezing at λ₀ = 7: the depth falls to the floor,
+  every order sits at the best price, and unit market orders cannot empty a queue of about 680. Setup
+  84 at λ₀ = 5 moves the mid-price on 2.9% of trades with the spread at one tick 81% of the time.

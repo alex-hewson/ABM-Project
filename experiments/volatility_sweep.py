@@ -43,6 +43,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from typing import Optional
+
+from abm.order_splitting import SplittingSettings
 from abm.simulation import run_simulation
 from abm.volatility_provider import VolatilitySettings
 from analysis.stylised import KURTOSIS_LAGS, LAGS, PRICE, stylised_facts
@@ -84,24 +87,34 @@ def run_one(task):
     return simulate(GRID[index], seed, n_steps, skip)
 
 
-def simulate(g, seed: int, n_steps: int, skip: int, lambda_0: float = runner.PARAMS["lambda_"]):
+def simulate(g, seed: int, n_steps: int, skip: int, lambda_0: float = runner.PARAMS["lambda_"],
+             splitting: Optional[SplittingSettings] = None):
     """One run of a grid entry g (a control name or VolatilitySettings) with mean entry depth lambda_0:
-    its trade-time segment, and how the depth behaved. Also used by the lambda_0 trial (D40)."""
+    its trade-time segment, and how the depth behaved. Also used by the lambda_0 trial (D40) and, with
+    splitting, by the trial of volatility providers with splitting takers (D46): a share of the takers
+    are then splitters (D42) and the other takers have q(t) off, as in the best splitting setup."""
     params = {**runner.PARAMS, "lambda_": lambda_0}
     flow = runner.make_flow("mean-reverting")
     if g == "fig4":
+        if splitting is not None:
+            raise ValueError("the Fig. 4 control needs q(t), which is off with the splitting takers")
         extra = dict(depth_coupling=10.0, q_rms=flow.stationary_rms)
     elif g == "fixed_depth":
         extra = {}
     else:
         extra = dict(volatility=g)
+    takers = dict(splitting=splitting) if splitting is not None else dict(taker_flow=flow)
     r = run_simulation(n_agents=N_AGENTS, n_steps=n_steps, seed=seed, keep_trades=False, record_sides=True,
-                       record_trades=True, taker_flow=flow, **extra, **params)
+                       record_trades=True, **takers, **extra, **params)
     lam = r.lambda_series[skip:] if len(r.lambda_series) else np.full(n_steps - skip, float(lambda_0))
-    return trade_segment(r, skip), {"lambda_mean": float(lam.mean()), "lambda_min": float(lam.min()),
-                                    "lambda_max": float(lam.max()),
-                                    "lambda_over_2x": float(np.mean(lam > 2 * lambda_0)),
-                                    "mid_gaps": int(sum(m is None for m in r.mid_price_series))}
+    depth = {"lambda_mean": float(lam.mean()), "lambda_min": float(lam.min()), "lambda_max": float(lam.max()),
+             "lambda_over_2x": float(np.mean(lam > 2 * lambda_0)),
+             "mid_gaps": int(sum(m is None for m in r.mid_price_series))}
+    if splitting is not None:
+        depth["trades_per_step"] = len(r.trade_prices) / n_steps
+        # Share of steps (after the skip) with the mean depth at the 1-tick floor: a frozen book (D40).
+        depth["lambda_at_floor"] = float(np.mean(lam <= 1.0))
+    return trade_segment(r, skip), depth
 
 
 def nearest(lag: int) -> int:
