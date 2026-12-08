@@ -177,9 +177,9 @@ def test_heaps_stay_small_over_a_long_run():
         for oid in ob.sample_resting_order_ids(1 if rng.random() < 0.75 else 0, rng):
             ob.cancel_order(oid)
     check(f"book kept a steady population ({ob.total_orders()} orders)", 300 < ob.total_orders() < 5000)
-    check(f"heap sizes ({len(ob._bid_heap)}, {len(ob._ask_heap)}) stay near the ~100 price levels per side, "
+    check(f"heap sizes ({len(ob._sides[Side.BID].heap)}, {len(ob._sides[Side.ASK].heap)}) stay near the ~100 price levels per side, "
           f"not the ~30,000 orders submitted",
-          len(ob._bid_heap) < 500 and len(ob._ask_heap) < 500)
+          len(ob._sides[Side.BID].heap) < 500 and len(ob._sides[Side.ASK].heap) < 500)
 
 
 def test_sample_resting_order_ids():

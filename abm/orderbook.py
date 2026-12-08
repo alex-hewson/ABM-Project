@@ -5,7 +5,7 @@ Based on the structure described in Preis, Golke, Paul & Schneider (2006),
 "Multi-agent-based Order Book Model of financial markets", EPL 75, 510.
 
 Prices are represented as integers (ticks), not floats, to avoid
-floating-point comparison bugs in price-time priority matching. ()
+floating-point comparison bugs in price-time priority matching.
 """
 
 from __future__ import annotations
@@ -13,26 +13,33 @@ from __future__ import annotations
 import heapq
 import itertools
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Deque, Dict, List, Optional
 
-# Enumeration defining simple order book, buy one side sell the other.
+
 class Side(Enum):
+    """The two sides of the book: bids (buy orders) and asks (sell orders)."""
     BID = 1   # buy
     ASK = -1  # sell
 
+    @property
+    def opposite(self) -> "Side":
+        return Side.ASK if self is Side.BID else Side.BID
+
+
 class OrderResult(Enum):
-    '''
-    Outcome of attempted match (for either market order or limit order)
-    EXECUTED means a trade happened (obvs!), and the whole order was filled
-    NO_MATCH means for limit order, there is no crossing, so just rests in the book
-             for a market order means there is no liquidity (not good!)
-    '''
+    """
+    Outcome of an incoming order (market or limit).
+    EXECUTED: the whole order traded.
+    NO_MATCH: none of it traded. A limit order then rests in the book; a market order found
+              the opposite side empty.
+    PARTIAL:  only possible for orders bigger than one unit: part of the order traded and part did
+              not. A market order that used up the whole opposite side, or a limit order whose
+              remainder now rests.
+    """
     EXECUTED = 1
     NO_MATCH = 2
-    # Only possible for orders bigger than one unit: part of the order traded and part did not.
-    # A market order that used up the whole opposite side, or a limit order whose remainder now rests.
     PARTIAL = 3
 
 
@@ -62,24 +69,110 @@ class Trade:
     aggressor_agent_id: Optional[int]
     quantity: int = 1       # units that changed hands in this trade
 
+
 @dataclass
 class MatchResult:
-    """Records the outcome of an incoming order, importantly the amount of unfilled remainder that needs to rest in the book (for limit orders)
-    In a limit order that doesn't cross the spread, remainder is the whole order."""
+    """Outcome of an incoming order, and how much of it did not trade (for a limit order, the part
+    that now rests in the book). For a limit order that doesn't cross the spread, that is the whole order."""
     result: OrderResult
     remaining: int       # units of the incoming order that did not trade (0 if it was filled completely)
 
+
+class BookSide:
+    """
+    One side of the book (all the bids, or all the asks).
+
+    levels maps each occupied price to a deque of the orders resting there, oldest first. Trades take
+    from the left of a deque and new orders join on the right, which gives time priority within a price.
+    A price is deleted from levels as soon as its deque is empty.
+
+    A heap of prices finds the best price quickly. heapq only provides a min-heap, so for bids the heap
+    stores -price (the highest bid then comes first); for asks it stores the price itself. The heap holds
+    one entry per price level, pushed when the level is created. An entry whose level has since emptied
+    is not removed straight away: best() drops it once it reaches the top. If stale entries make the heap
+    more than 2 x the number of levels + 64, it is rebuilt from the levels.
+
+    n_orders and volume are running totals (orders resting, and units resting). They are changed only by
+    add, fill_front and remove, so they never need recounting.
+    """
+
+    def __init__(self, side: Side) -> None:
+        self.side = side
+        self.levels: Dict[int, Deque[Order]] = {}
+        self.heap: List[int] = []
+        self._heap_sign = -1 if side is Side.BID else 1   # heap key = _heap_sign * price
+        self.n_orders = 0
+        self.volume = 0
+
+    def best(self) -> Optional[int]:
+        """Best price on this side (highest bid or lowest ask), or None if this side is empty."""
+        heap = self.heap
+        while heap:
+            price = self._heap_sign * heap[0]
+            if self.levels.get(price):
+                return price
+            heapq.heappop(heap)  # stale entry, discard
+        return None
+
+    def add(self, order: Order) -> None:
+        """Rest an order at the back of the queue at its price."""
+        new_level = order.price not in self.levels
+        self.levels.setdefault(order.price, deque()).append(order)
+        # setdefault returns the deque already at this price, or puts a new empty one there first.
+        self.n_orders += 1
+        self.volume += order.quantity
+
+        # A price only needs a heap entry when its level is created; pushing one per order
+        # grew the heap without bound.
+        if new_level:
+            heapq.heappush(self.heap, self._heap_sign * order.price)
+            if len(self.heap) > 2 * len(self.levels) + 64:
+                self.heap = [self._heap_sign * p for p in self.levels]   # drop stale entries
+                heapq.heapify(self.heap)
+
+    def fill_front(self, price: int, quantity: int) -> Optional[Order]:
+        """Take `quantity` units off the oldest order at `price`. If that fills the order completely,
+        it leaves the queue (and the level, if it was the last one there) and is returned. A partly
+        filled order stays at the front, so it keeps its time priority, and None is returned."""
+        queue = self.levels[price]
+        order = queue[0]
+        order.quantity -= quantity
+        self.volume -= quantity
+        if order.quantity > 0:
+            return None
+        queue.popleft()
+        if not queue:
+            del self.levels[price]
+        self.n_orders -= 1
+        return order
+
+    def remove(self, order: Order) -> None:
+        """Take a resting order out of the book whole (cancellation), with whatever is left of it.
+        Raises KeyError or ValueError if the order is not resting here, which would mean the book's
+        records disagree with each other."""
+        queue = self.levels[order.price]
+        queue.remove(order)  # O(k) in level depth; fine for typical depths
+        if not queue:
+            del self.levels[order.price]
+        self.n_orders -= 1
+        self.volume -= order.quantity
+
+    def depth_at(self, price: int) -> int:
+        return sum(o.quantity for o in self.levels.get(price, ()))
+
+    def depth_profile(self) -> Dict[int, int]:
+        return {p: sum(o.quantity for o in q) for p, q in self.levels.items()}
+
+    def order_ids(self) -> List[int]:
+        """Ids of every order on this side, level by level (in the order the levels were created),
+        oldest first within each level."""
+        return [o.order_id for q in self.levels.values() for o in q]
+
+
 class OrderBook:
     """
-    Central limit order book for a single asset.
-
-    Internally, each side is a dict[price_tick -> deque[Order]], so each price level is given by a deque of resting orders.
-    When a order is matched, the deque is popped from the left (oldest order at that price). New orders enter the right of the deque (time priority within a level)
-    
-    To find the best bid/ask, a heap of prices is kept for each side. (Heap is only used for this, it only keeps one entry of each price level in the book)
-    Best ask uses a min-heap, best bid uses a max-heap (done by making the prices negative and using a min-heap).
-    The heap is lazily cleaned of stale entries (by seeing if the current best price is still in the book, so don't check whole heap on every order).
-    The heap is also cleaned when it grows too large (more than 2x number of price levels + 64), to avoid large growth from stale entries.
+    Central limit order book for a single asset: two BookSides (bids and asks), the matching engine,
+    and the records shared by both sides (order ids, the trade count and the optional trade log).
     """
 
     def __init__(self, keep_trades: bool = True, on_trade: Optional[Callable[[int], None]] = None) -> None:
@@ -87,29 +180,22 @@ class OrderBook:
         keep_trades=False stops the book storing a Trade object per trade (self.trades stays empty;
         self.n_trades still counts them). A 10^6-step run executes millions of trades, so long runs
         that don't need the full record should turn this off.
-        on_trade, if given, is called with the price of every trade as it happens.
+        on_trade, if given, is called with the price of every trade as it happens, before the book
+        is changed by that trade.
         """
-        self.bids: Dict[int, Deque[Order]] = {}
-        self.asks: Dict[int, Deque[Order]] = {}
-
-        self._bid_heap: List[int] = []   # stores -price (max-heap via min-heap)
-        self._ask_heap: List[int] = []   # stores price (min-heap)
+        self._sides: Dict[Side, BookSide] = {Side.BID: BookSide(Side.BID), Side.ASK: BookSide(Side.ASK)}
+        # The price levels of each side, under shorter names. These are the same dict objects as in
+        # the BookSides, so they always agree.
+        self.bids: Dict[int, Deque[Order]] = self._sides[Side.BID].levels
+        self.asks: Dict[int, Deque[Order]] = self._sides[Side.ASK].levels
 
         self._order_lookup: Dict[int, Order] = {}   # order_id -> Order, for cancellation
 
-        # Resting order ids as an indexable list (with id -> position), so that a uniformly
+        # Resting order ids (both sides) as an indexable list (with id -> position), so that a uniformly
         # random subset can be drawn in O(k). Removal swaps the last id into the gap, to avoid shifting the whole list.
         self._resting_ids: List[int] = []
         self._resting_pos: Dict[int, int] = {}
         self._id_counter = itertools.count(1)
-
-        # Running totals for each side, kept up to date on every order so they never need recounting:
-        # the number of resting orders, and their total size in units. The two are equal while every
-        # order is one unit.
-        self._bid_orders = 0
-        self._ask_orders = 0
-        self._bid_volume = 0
-        self._ask_volume = 0
 
         self.trades: List[Trade] = []
         self.n_trades = 0            # number of trades, whatever their size
@@ -117,11 +203,7 @@ class OrderBook:
         self._keep_trades = keep_trades
         self._on_trade = on_trade
 
-    # ------------------------------------------------------------------ #
-    # Order id generation
-    # ------------------------------------------------------------------ #
-
-    def next_order_id(self) -> int:
+    def _next_order_id(self) -> int:
         return next(self._id_counter)
 
     # ------------------------------------------------------------------ #
@@ -129,23 +211,12 @@ class OrderBook:
     # ------------------------------------------------------------------ #
 
     def best_bid(self) -> Optional[int]:
-        """Heap just checks if the best price is still in book, and removes it until it is. Returns None if the book is empty."""
-        heap = self._bid_heap
-        while heap:
-            price = -heap[0] #negative heap, since heapq is a min-heap and we need a max-heap for bids
-            if price in self.bids and self.bids[price]:
-                return price
-            heapq.heappop(heap)  # stale entry, discard
-        return None
+        """Highest bid, or None if there are no bids."""
+        return self._sides[Side.BID].best()
 
     def best_ask(self) -> Optional[int]:
-        heap = self._ask_heap
-        while heap:
-            price = heap[0]
-            if price in self.asks and self.asks[price]:
-                return price
-            heapq.heappop(heap)  # stale entry, discard
-        return None
+        """Lowest ask, or None if there are no asks."""
+        return self._sides[Side.ASK].best()
 
     def spread(self) -> Optional[int]:
         bb, ba = self.best_bid(), self.best_ask()
@@ -164,17 +235,13 @@ class OrderBook:
     # ------------------------------------------------------------------ #
 
     def depth_at(self, side: Side, price: int) -> int:
-        """Number of resting units at a given price level on one side (the sizes of the orders there, added up).
-
-        Currently not used, but is faster than depth_profile() if only one level is needed. (Perhaps for an advanced liquidity taker that wants to see depth before ordering.)"""
-        book = self.bids if side is Side.BID else self.asks
-        return sum(o.quantity for o in book.get(price, ()))
+        """Number of resting units at one price level on one side (the sizes of the orders there, added up).
+        Faster than depth_profile() when only one level is needed."""
+        return self._sides[side].depth_at(price)
 
     def depth_profile(self, side: Side) -> Dict[int, int]:
-        """Number of resting units at each occupied price level on one side.
-        Essentially just depth_at() for all levels, as a dict."""
-        book = self.bids if side is Side.BID else self.asks
-        return {p: sum(o.quantity for o in q) for p, q in book.items() if q}
+        """Number of resting units at each occupied price level on one side."""
+        return self._sides[side].depth_profile()
 
     def total_orders(self) -> int:
         """Number of resting orders, whatever their size. This is what cancellation works on: an order
@@ -183,15 +250,15 @@ class OrderBook:
 
     def total_volume(self) -> int:
         """Number of resting units: the sizes of all resting orders added up."""
-        return self._bid_volume + self._ask_volume
+        return self._sides[Side.BID].volume + self._sides[Side.ASK].volume
 
     def orders_on(self, side: Side) -> int:
         """Number of resting orders on one side."""
-        return self._bid_orders if side is Side.BID else self._ask_orders
+        return self._sides[side].n_orders
 
     def volume_on(self, side: Side) -> int:
         """Number of resting units on one side."""
-        return self._bid_volume if side is Side.BID else self._ask_volume
+        return self._sides[side].volume
 
     # ------------------------------------------------------------------ #
     # Submitting orders
@@ -213,7 +280,7 @@ class OrderBook:
         """
         if quantity < 1:
             raise ValueError("quantity must be at least 1")
-        order_id = self.next_order_id()
+        order_id = self._next_order_id()
         match = self._match_incoming(
             side=side, price=price, timestamp=timestamp,
             agent_id=agent_id, order_id=order_id, is_market_order=False, quantity=quantity,
@@ -239,7 +306,7 @@ class OrderBook:
         """
         if quantity < 1:
             raise ValueError("quantity must be at least 1")
-        order_id = self.next_order_id()
+        order_id = self._next_order_id()
         match = self._match_incoming(
             side=side, price=None, timestamp=timestamp,
             agent_id=agent_id, order_id=order_id, is_market_order=True, quantity=quantity,
@@ -247,56 +314,24 @@ class OrderBook:
         return match.result, order_id
 
     def _rest_order(self, order: Order) -> None:
-        book = self.bids if order.side is Side.BID else self.asks
-        new_level = order.price not in book                #Only make a new order level if there isn't already one at that price
-        book.setdefault(order.price, deque()).append(order)   #dict.setdefault(key, default)
-        #The line above does the following: if order.price is present in book (the dict), it leaves book untouched, and returns the existing deque at that order.price.
-        #If order.price isn't in the book, it makes an empty deque() at that value.
-        #In both cases it then appends the new order to the deque. (So last in the time priority, since they pop left)
-
-        self._order_lookup[order.order_id] = order    #Puts the order in the order_id -> Order dict
-        self._resting_pos[order.order_id] = len(self._resting_ids) #Finds the position of the order in the resting_ids list (it will be the next entry in the list after it is appended to it, so its index will be the length before its added). Adds this position to the resting_pos dict.
-        self._resting_ids.append(order.order_id) #Appends the id to the resting_ids list
-        if order.side is Side.BID:
-            self._bid_orders += 1
-            self._bid_volume += order.quantity
-        else:
-            self._ask_orders += 1
-            self._ask_volume += order.quantity
-
-        # A price only needs a heap entry when its level is created; pushing one per order
-        # (an earlier grew the heaps without bound.)
-        if new_level:
-            if order.side is Side.BID:
-                heapq.heappush(self._bid_heap, -order.price)
-                if len(self._bid_heap) > 2 * len(self.bids) + 64:
-                    self._bid_heap = [-p for p in self.bids]     # drop stale entries
-                    heapq.heapify(self._bid_heap)
-            else:
-                heapq.heappush(self._ask_heap, order.price)
-                if len(self._ask_heap) > 2 * len(self.asks) + 64:
-                    self._ask_heap = list(self.asks)
-                    heapq.heapify(self._ask_heap)
+        """Put an order in the book and in the records used for cancellation."""
+        self._sides[order.side].add(order)
+        self._order_lookup[order.order_id] = order
+        # The id goes at the end of _resting_ids, so its position is the list's length before appending.
+        self._resting_pos[order.order_id] = len(self._resting_ids)
+        self._resting_ids.append(order.order_id)
 
     def _forget(self, order_id: int) -> Optional[Order]:
-        """Stop tracking a resting order (matched or cancelled). Returns the Order,
-        or None if it wasn't resting."""
+        """Drop a resting order (matched or cancelled) from the records used for cancellation.
+        Returns the Order, or None if it wasn't resting. The BookSide is updated separately."""
         order = self._order_lookup.pop(order_id, None)
         if order is None:
             return None
-        pos = self._resting_pos.pop(order_id)    #Deletes the order_id -> position entry from _resting_pos, and returns the value stored there (the position/index of the order in _resting_ids)
+        pos = self._resting_pos.pop(order_id)
         last_id = self._resting_ids.pop()
         if last_id != order_id:              # move the last id into the freed slot
             self._resting_ids[pos] = last_id
             self._resting_pos[last_id] = pos
-        # order.quantity is whatever was still unfilled: 0 if it traded completely (its units were
-        # already taken off the volume trade by trade), all that was left of it if it was cancelled.
-        if order.side is Side.BID:
-            self._bid_orders -= 1
-            self._bid_volume -= order.quantity
-        else:
-            self._ask_orders -= 1
-            self._ask_volume -= order.quantity
         return order
 
     # ------------------------------------------------------------------ #
@@ -312,7 +347,7 @@ class OrderBook:
         order_id: int,
         is_market_order: bool,
         quantity: int = 1,
-    ) -> "MatchResult":
+    ) -> MatchResult:
         """
         Attempt to match an incoming order (market or marketable limit)
         against the opposite side of the book, walking through price
@@ -326,31 +361,28 @@ class OrderBook:
                     OrderResult.NO_MATCH if none of it traded
             remaining: units that did not trade. For a limit order these rest in the orderbook; for a market order they are dropped.
         """
-        opposite_book = self.asks if side is Side.BID else self.bids
+        opposite = self._sides[side.opposite]
         remaining = quantity
 
         while remaining > 0:
-            best_opposite = self.best_ask() if side is Side.BID else self.best_bid()
+            best_opposite = opposite.best()
             if best_opposite is None:
                 # opposite side of book is empty -- market order can't fill (any further),
                 # limit order has nothing (more) to match against
                 break
 
-            if is_market_order:
-                crosses = True  #Market order always crosses the spread, since it just executes at the best available price
-            else:
+            if not is_market_order:   # a market order always crosses; a limit order only up to its price
                 assert price is not None
-                crosses = (price >= best_opposite) if side is Side.BID else (price <= best_opposite) #Checks if limit order crosses the spread, True if it does, False if it doesn't.
+                crosses = price >= best_opposite if side is Side.BID else price <= best_opposite
+                if not crosses:
+                    break  # the unmatched remainder of a limit order rests in the book
 
-            if not crosses:
-                break  # the unmatched remainder of a limit order rests in the book
-
-            queue = opposite_book[best_opposite]
-            resting_order = queue[0]  # time priority: oldest order at this price
+            resting_order = opposite.levels[best_opposite][0]  # time priority: oldest order at this price
 
             # Trade as much as both orders allow: the whole resting order, or only part of it if the
             # incoming order is smaller. With unit orders this is always exactly 1.
             traded = min(remaining, resting_order.quantity)
+            # Record the trade first: on_trade may read the book, and must see it as it was before this fill.
             self._execute_trade(
                 timestamp=timestamp,
                 price=best_opposite,
@@ -360,19 +392,9 @@ class OrderBook:
                 quantity=traded,
             )
             remaining -= traded
-            resting_order.quantity -= traded
-            if side is Side.BID:          # a buy takes units off the ask side, a sell off the bid side
-                self._ask_volume -= traded
-            else:
-                self._bid_volume -= traded
-
-            if resting_order.quantity == 0:
-                # Resting order completely filled: take it out of the queue. A partly filled one stays
-                # at the front, so it keeps its time priority.
-                queue.popleft()
-                if not queue:
-                    del opposite_book[best_opposite]
-                self._forget(resting_order.order_id)     #If the level is now empty (popped the last entry), delete the level from the book and forget the order id from the resting order list.
+            filled = opposite.fill_front(best_opposite, traded)
+            if filled is not None:
+                self._forget(filled.order_id)
 
         if remaining == 0:
             return MatchResult(OrderResult.EXECUTED, remaining=0)
@@ -409,16 +431,7 @@ class OrderBook:
         order = self._forget(order_id)
         if order is None:
             return False
-        book = self.bids if order.side is Side.BID else self.asks
-        queue = book.get(order.price)
-        if queue is None:
-            return False
-        try:
-            queue.remove(order)  # O(k) in level depth; fine for typical depths
-        except ValueError:
-            return False
-        if not queue:
-            del book[order.price]
+        self._sides[order.side].remove(order)
         return True
 
     def sample_resting_order_ids(self, k: int, rng) -> List[int]:
@@ -427,15 +440,6 @@ class OrderBook:
         return rng.sample(self._resting_ids, k)
 
     def resting_order_ids(self, side: Side) -> List[int]:
-        """All order_ids currently resting on one side -- useful for the
-        per-step cancellation sweep with probability delta."""
-        book = self.bids if side is Side.BID else self.asks
-        return [o.order_id for q in book.values() for o in q]
-        """
-        To read the above return more easily, it is equivalent to this:
-        result = []
-        for q in book.values():        # outer loop: q is each price level's deque
-            for o in q:                 # inner loop: o is each Order in that deque
-                result.append(o.order_id)
-        return result
-        """
+        """All order_ids currently resting on one side -- used by the per-step cancellation sweep
+        (each order cancelled with probability delta) in the 'agents' method."""
+        return self._sides[side].order_ids()

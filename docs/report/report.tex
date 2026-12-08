@@ -1,0 +1,240 @@
+%%%%% Document Setup %%%%%%%%
+
+\documentclass[12pt, onecolumn]{revtex4-2}    % Font size (12pt) and column number (one or two).
+
+\usepackage{times}                          % Times New Roman font type
+
+\usepackage[a4paper, left=2.5cm, right=2.5cm,
+ top=2.5cm, bottom=2.5cm]{geometry}       % Defines paper size and margin length
+
+\renewcommand{\baselinestretch}{1.15}     % Defines the line spacing
+
+\usepackage[font=small,
+labelfont=bf]{caption}                      % Defines caption font size and caption title bolded
+
+\usepackage{graphics,graphicx,epsfig,ulem}	% Makes sure all graphics works
+\usepackage{amsmath} 						% Adds mathematical features for equations
+
+\usepackage{etoolbox}                       % Customise date to preferred format
+\makeatletter
+\patchcmd{\frontmatter@RRAP@format}{(}{}{}{}
+\patchcmd{\frontmatter@RRAP@format}{)}{}{}{}
+\renewcommand\Dated@name{}
+\makeatother
+
+\usepackage{fancyhdr}
+
+
+\pagestyle{fancy}                           % Insert header
+\renewcommand{\headrulewidth}{0pt}
+\lhead{\small A. L. Hewson}                          % Your name
+\rhead{\small Stylised Facts in an Agent-Based Order Book}            % Your report title
+
+\def\thesection{\arabic{section}}
+
+\def\bibsection{\section*{References}}        % Position reference section correctly
+
+\newcommand{\scite}[1]{\textsuperscript{\cite{#1}}}   % Superscript citations, e.g. [1]
+
+
+%%%%% Document %%%%%
+\begin{document}
+
+
+\title{Agent-Based Order Book: Progress Report}
+%\date{Submitted: \today{}}
+%\author{A. L. Hewson}
+% Degree line still to be filled in, as in the template (e.g. Level 4 Project, MPhys ...).
+%\affiliation{\normalfont Project progress report\\ Supervisors: Professor F. Krauss and Dr A. Karam\\ Department of Physics, Durham University}
+
+\maketitle
+
+
+\section{Introduction}
+
+The aim of this project is an agent-based model of a limit order book which behaves normally in almost every run, but very rarely produces a flash crash, such as that of 6 May 2010 in the E-mini S\&P 500 futures\scite{kirilenko}, which emerges from the order book itself. Before a crash can be studied, the model must behave like a real market in normal times. This report summarises the steps taken towards that, starting from the model of Preis \textit{et al.}\scite{preis}. Following Axtell and Farmer\scite{axtell}, agents are added one at a time, and each is kept only if the model then matches the stylised facts of real prices at least as well as before. The comparison uses E-mini data from 5 and 7 May 2010, either side of the crash.
+
+
+\section{Model and comparison with the E-mini}
+
+\subsection{The base model}
+
+The model contains $N_A$ liquidity providers and $N_A$ liquidity takers, trading one asset in unit orders on a book with prices in ticks. In each Monte Carlo step every provider places a limit order with probability $\alpha$, on the bid or ask side with equal probability, at a distance $\Delta$ from the mid-price drawn from an exponential distribution:
+\begin{equation}
+P(\Delta) = \frac{1}{\lambda_0}\, e^{-\Delta/\lambda_0},
+\end{equation}
+where $\lambda_0$ is the mean entry depth. Every taker places a market order with probability $\mu$, with probability $q(t)$ that the order is a buy, and every resting order is cancelled with probability $\delta$ per step. The number of orders in the book then settles at
+\begin{equation}
+\frac{N_{\mathrm{eq}}\,\delta}{N_A} = \alpha(1-\delta) - \mu,
+\end{equation}
+hence a stable book requires $\alpha(1-\delta) > \mu$\scite{preis} (liquidity must be supplied faster than it is consumed). In Preis \textit{et al.}\ the takers' buy probability $q(t)$ follows a random walk with steps of $\pm 0.001$, in which the probability of a step towards $\tfrac{1}{2}$ is
+\begin{equation}
+P_{\mathrm{toward}} = \tfrac{1}{2} + \left| q(t) - \tfrac{1}{2} \right|,
+\end{equation}
+so that the order flow leans to one side for a few hundred steps at a time. All runs use $\alpha = 0.15$, $\mu = \delta = 0.025$ and $N_A = 500$, giving about 12.5 trades per step, and consist of 4 runs of 120\,000 steps, with the first 20\,000 steps of each left out.
+
+\subsection{Statistics and tests}
+
+Time is counted in trades in both the model and the data, which removes the daily cycle of the E-mini and avoids giving a model step a length in seconds. Prices are compared through the mid-price $m_n$ just before trade $n$, in ticks, since a trade price jumps between the bid and the ask. The same code computes every statistic for both.
+
+The kurtosis of the change over $\ell$ trades, $\Delta_\ell m = m_{n+\ell} - m_n$, is given by
+\begin{equation}
+\kappa(\ell) = \frac{\left\langle (\Delta_\ell m - \langle \Delta_\ell m \rangle)^4 \right\rangle}{\left\langle (\Delta_\ell m - \langle \Delta_\ell m \rangle)^2 \right\rangle^2},
+\end{equation}
+which equals 3 for a Gaussian. The Hurst exponent is the local slope of the RMS change,
+\begin{equation}
+H(\ell) = \frac{d \ln \langle (\Delta_\ell m)^2 \rangle^{1/2}}{d \ln \ell},
+\end{equation}
+which is 0.5 for a random walk, below 0.5 for a price which reverts and above 0.5 for one which trends. $\rho_{100}$ denotes the autocorrelation of consecutive, non-overlapping 100-trade changes. Three pass/fail tests, judged by shape rather than by distance from the E-mini values (for now, since the model is still far enough from the E-mini that shape alone shows the differences), were set:
+\begin{itemize}
+\item[(a)] fat tails which fade: $\kappa > 3.5$ at 1 or 10 trades, falling to between 2.5 and 4 by 100--1000 trades;
+\item[(b)] a random walk at long lags: $0.4 \le H(1000) \le 0.6$, with $H(1000) > H(10)$;
+\item[(c)] a bounce and nothing else: a negative lag-1 autocorrelation of trade-to-trade changes, and $|\rho_{100}| < 0.1$ at lags 1--5.
+\end{itemize}
+These tests are based on some of the most robust stylised facts of real prices\scite{cont01}. Over short times price changes are fat-tailed, with large moves far more common than for a Gaussian, but over long times many small changes add up and their distribution approaches a Gaussian. Over long times real prices also behave as random walks, with almost no correlation between successive changes, since any predictable reversion or trend would be traded away. The only exception is a small negative correlation at the shortest lags, caused by the bid-ask bounce. The Hurst exponent and $\rho_{100}$ both measure this correlation, but $H$ combines the effect of every shorter lag, whereas $\rho_{100}$ tests a single scale directly, hence a price whose $H$ only passes through 0.5 on its way up is still caught. Volatility clustering, another well-known stylised fact, is left out, since it is almost absent in the E-mini when time is counted in trades.
+
+Two statistics of the order flow are also compared. The sign of a trade, $\varepsilon_n$, is $+1$ if the trade price is above $m_n$ (a buy) and $-1$ if below (a sell). The sign autocorrelation is given by
+\begin{equation}
+C(\ell) = \langle \varepsilon_n \varepsilon_{n+\ell} \rangle \propto \ell^{-\gamma},
+\end{equation}
+and the response function, the average move of the mid-price $\ell$ trades after a trade in that trade's direction, by\scite{bouchaud04}
+\begin{equation}
+R(\ell) = \left\langle (m_{n+\ell} - m_n)\, \varepsilon_n \right\rangle .
+\end{equation}
+In the E-mini the fills of one market order share a timestamp, so they are merged into one order for $C(\ell)$ and $R(\ell)$. The E-mini values are listed in Table~\ref{tab:emini}.
+
+\begin{table}[ht]
+\caption{Statistics of the E-mini mid-price in trade time, 5 and 7 May 2010, regular trading hours. Sign and response statistics are per order.}
+\label{tab:emini}
+\begin{tabular}{l l}
+\hline\hline
+Statistic & E-mini \\
+\hline
+$\kappa$ at 1, 10, 100, 1000 trades & 60.9, 8.6, 3.5, 2.9 \\
+$H(10)$, $H(1000)$ & 0.41, 0.51 \\
+lag-1 autocorrelation of trade-to-trade changes, $\rho_{100}$ & $-0.06$, $-0.01$ \\
+$C(\ell)$ at 1, 10, 100, 1000 orders; $\gamma$ (10--1000) & 0.45, 0.08, 0.032, 0.002; 0.65 \\
+$R(\ell)$ at 1, 100, $10^4$ orders & 0.06, 0.35, 0.59 ticks \\
+mean spread; share of time at one tick & 1.02 ticks; 99\% \\
+median queue at the best price & 173 contracts \\
+trades which move the mid-price; of those, half a tick & 2.35\%; 16\% \\
+\hline\hline
+\end{tabular}
+\end{table}
+
+
+\section{Trials}
+
+\subsection{Volatility provider and narrower books}
+
+The only version of the Preis model with fat tails links the entry depth to $q(t)$\scite{preis}, which no trader can see. The first agent trialled reacts instead to the recent volatility of the mid-price. With $V$ the ratio of the recent volatility (over $W$ steps) to its long-run average (over $L$ steps), the mean entry depth is
+\begin{equation}
+\lambda(t) = \lambda_0 \left[ 1 + C \max(V-1,\,0) \right] \quad \text{or} \quad \lambda(t) = \lambda_0 \left[ 1 + C (V-1) \right],
+\end{equation}
+for providers which only widen when the market is volatile, or which also narrow when it is quiet. Over 216 combinations of the volatility measure, its time scales and the two forms, with $C = 1$, the widening form passes (a), but so does a control with a fixed depth, and (b) and (c) came out almost the same as the control's ($H(1000)$ about 0.37, $\rho_{100}$ about $-0.3$). The narrowing form is unstable: in a quiet spell the depth falls, price changes shrink, the measured volatility falls further, and the depth collapses to one tick.
+
+The model's spread was about 24 ticks, against the E-mini's 1.02, so the best setups were rerun with $\lambda_0$ from 30 down to 5. The spread fell almost to the E-mini's (Fig.~\ref{fig:signs}b), yet down to $\lambda_0 = 6$ $\rho_{100}$ stayed between $-0.38$ and $-0.40$ (Fig.~\ref{fig:signs}c) and $H(1000)$ fell to 0.23--0.31, hence the width of the spread is not why (b) and (c) fail. At $\lambda_0 = 5$ $\rho_{100}$ is less negative only because the price starts to freeze, moving on 1\% of trades, and the tails no longer fade. For $\lambda_0 \le 3$, and for narrowing providers at $\lambda_0 \lesssim 10$, the queues at the best price grow so long that the takers never empty one and the price stops moving.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figures/signs_lambda.pdf}
+\caption{(a) Sign autocorrelation of trades, Eq.~(6), for the E-mini (per order) and for random and splitting takers ($\alpha_L = 1.6$, $N = 1$, $f = 0.85$) with the Preis providers at $\lambda_0 = 7$; values below the noise level of about 0.0013 are not significant. (b) Mean spread and (c) $\rho_{100}$ against $\lambda_0$ for the Preis providers with random and splitting takers. The black lines show the E-mini.}
+\label{fig:signs}
+\end{figure}
+
+\subsection{Order splitting}
+
+Prices in order books with random order flow revert\scite{farmer05,smith03}; real prices remain random walks because persistent market order signs balance the reversion caused by limit orders\scite{bouchaud04}. The E-mini's order signs are strongly correlated (Table~\ref{tab:emini}), whereas the model's takers give $C(1) \approx 0.002$. Following Lillo, Mike and Farmer\scite{lillo05}, a share $f$ of the takers were made splitters, who work through $N$ hidden orders one unit at a time, with sizes $L$ drawn from
+\begin{equation}
+P(L) = \alpha_L L^{-(\alpha_L + 1)},
+\end{equation}
+which gives $\gamma = \alpha_L - 1$ and $C(1) \approx f^2/(\alpha_L N)$. A mix of splitters and random takers is as seen on the Tokyo Stock Exchange, where splitters place about 80\% of market orders\scite{sato}. With $\alpha_L = 1.6$, $N = 1$ and $f = 0.85$ the model's $C(\ell)$ follows the E-mini's from 1 to about 1000 orders (Fig.~\ref{fig:signs}a), where the random takers show no correlation at all. This was the first change to move (b) and (c): $H(1000)$ rose to about 0.5 (Table~\ref{tab:summary}), and $\rho_{100}$ became 0.10--0.14 less negative for $\lambda_0 = 7$--100 (Fig.~\ref{fig:signs}c). However, the dip in $H$ is deeper and later than the E-mini's, $H$ overshoots to about 0.63 by $10^4$ trades (Fig.~\ref{fig:hurst}a), and $\rho_{100}$ stays near $-0.3$.
+
+\subsection{Response function and mid-price moves}
+
+The E-mini's impact (Fig.~\ref{fig:hurst}b) builds up over about 100 orders to 0.35 ticks and then rises only slowly. The model's is much smaller, about 0.05 ticks with splitting at $\lambda_0 = 7$, and keeps growing beyond about 200 trades, which causes the overshoot of $H$. The mid-price also moves differently: 84\% of the E-mini's changes are a whole tick, with the bid and ask stepping together, whereas 96--97\% of the model's are half a tick, the spread opening when one side empties and closing again.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figures/hurst_response.pdf}
+\caption{(a) Hurst exponent of the mid-price, Eq.~(5), and (b) response function, Eq.~(7), against lag, for the E-mini (per order in (b)) and three versions of the model: random takers with the Preis providers at $\lambda_0 = 7$; splitting takers ($\alpha_L = 1.6$, $N = 1$, $f = 0.85$) with the Preis providers at $\lambda_0 = 7$; and splitting takers with placement from the same-side best price, Eq.~(10), with crossing orders redrawn.}
+\label{fig:hurst}
+\end{figure}
+
+\subsection{Placement from the same-side best price}
+
+So that the quote can move as a whole, the providers were changed to place orders at a distance $\Delta$ from the best price on their own side, as measured in real order books. Bouchaud, M\'ezard and Potters found\scite{bmp}
+\begin{equation}
+P(\Delta) \propto (\Delta_1 + \Delta)^{-(1 + \mu_B)},
+\end{equation}
+with $\mu_B \approx 0.6$, and orders one tick inside the spread, at the best price and one tick behind it about equally common; Mike and Farmer fitted a Student $t$ distribution instead\scite{mike}. Both were trialled, with orders which would cross the spread either drawn again or allowed to trade. Eq.~(10) with crossing orders drawn again reproduces the E-mini's quotes: a spread of 1.01 ticks, at one tick 99\% of the time. However, with about 70 units queued at the best price the mid-price moves on only 0.14\% of trades, and its rare moves give fat tails which do not fade (Table~\ref{tab:summary}). The Student $t$ behaves like the Preis providers, and allowing crossing turns 14--30\% of provider orders into trades, diluting the splitters' persistence.
+
+Finally, the volatility providers were run with the splitting takers. Those which only widen behave as the fixed-depth control, and those which also narrow still freeze in narrow books. In wide books ($\lambda_0 = 100$) the narrowing providers slowed the long-lag growth of $R(\ell)$, with $R(10^4)/R(100)$ of 4 against 10 for the control, but their tails do not fade.
+
+\begin{table}[ht]
+\caption{The closest setups from the trials against the E-mini, on the mid-price in trade time. ``Moves'' is the share of trades which change the mid-price; ``one tick'' is the share of time the spread is one tick.}
+\label{tab:summary}
+\begin{tabular}{l c c c c c c}
+\hline\hline
+Setup & $\kappa(100)$, $\kappa(1000)$ & $H(10)$, $H(1000)$ & $\rho_{100}$ & Moves & One tick & Tests passed \\
+\hline
+Preis, $\lambda_0 = 100$ & 2.8, 2.7 & 0.30, 0.30 & $-0.38$ & 65\% & 0\% & (a) \\
+Preis, $\lambda_0 = 7$ & 2.6, 2.7 & 0.29, 0.26 & $-0.40$ & 8.4\% & 44\% & (a) \\
+Splitting, Preis, $\lambda_0 = 7$ & 2.8, 4.0 & 0.34, 0.48 & $-0.30$ & 6.1\% & 59\% & (a), (b) \\
+Splitting, Preis, $\lambda_0 = 5$ & 5.9, 3.8 & 0.40, 0.47 & $-0.21$ & 1.2\% & 92\% & (a), (b) \\
+Splitting, widening volatility, $\lambda_0 = 5$ & 5.2, 5.0 & 0.36, 0.46 & $-0.27$ & 3.0\% & 80\% & (b) \\
+Splitting, same-side placement & 32.1, 7.3 & 0.44, 0.57 & $-0.06$ & 0.14\% & 99\% & (b) \\
+\hline
+E-mini & 3.5, 2.9 & 0.41, 0.51 & $-0.01$ & 2.35\% & 99\% & \\
+\hline\hline
+\end{tabular}
+\end{table}
+
+
+\section{Current state and open questions}
+
+No setup yet passes all three tests. The closest, with the splitting takers, pass (a) and (b) but not (c), with $\rho_{100}$ between $-0.2$ and $-0.3$ against the E-mini's $-0.01$. Two problems remain, both visible in Fig.~\ref{fig:hurst}.
+
+First, the model has too little lasting impact for the reversion of its book, so the price reverts too strongly over 10--1000 trades and then trends. In real markets the providers adjust to the persistent order flow, so that the two balance at every lag\scite{bouchaud04}; in the model the providers do not respond to the order flow at all. Huang, Lehalle and Rosenbaum also found a price driven only by the book's own events too calm and too mean-reverting, and needed an outside source of price changes\scite{huang}.
+
+Second, the queues at the best price must empty in the right way. Deep queues give the E-mini's quotes but freeze the price, yet with a queue of 173 contracts at the best price the E-mini's mid-price still moves about once every 43 trades. In large-tick shares, new limit orders and cancellations at the best price outnumber market orders by roughly 15--20 to one\scite{eisler}, and arrive at almost the same rate as orders leave\scite{cont}; in the model with same-side placement the ratio is an estimated 1.5. Market orders are also more frequent when the best queue is small\scite{huang}.
+% Check before submitting: the 15--20 is worked out from Eisler et al.'s table of event frequencies (not a figure they quote);
+% the model's 1.5 is an estimate from the placement distribution, not a measurement.
+
+As discussed on 26 November, the next step is to make each measured quantity an agent of its own: a volatility agent, and a queue agent which tracks the queue at each price level. How these quantities interact with the traders who react to them can then be followed directly, before adding providers and takers which respond to the queues.
+
+
+\begin{thebibliography}{}
+
+\bibitem{kirilenko} A.~Kirilenko, A.~S.~Kyle, M.~Samadi and T.~Tuzun, The flash crash: high-frequency trading in an electronic market, J. Finance \textbf{72}, 967--998 (2017).
+
+\bibitem{preis} T.~Preis, S.~Golke, W.~Paul and J.~J.~Schneider, Multi-agent-based order book model of financial markets, Europhys. Lett. \textbf{75}, 510--516 (2006).
+
+\bibitem{axtell} R.~L.~Axtell and J.~D.~Farmer, Agent-based modeling in economics and finance: past, present, and future, J. Econ. Lit. \textbf{63}, 197--287 (2025).
+
+\bibitem{cont01} R.~Cont, Empirical properties of asset returns: stylized facts and statistical issues, Quant. Finance \textbf{1}, 223--236 (2001).
+
+\bibitem{bouchaud04} J.-P.~Bouchaud, Y.~Gefen, M.~Potters and M.~Wyart, Fluctuations and response in financial markets: the subtle nature of `random' price changes, Quant. Finance \textbf{4}, 176--190 (2004).
+
+\bibitem{farmer05} J.~D.~Farmer, P.~Patelli and I.~I.~Zovko, The predictive power of zero intelligence in financial markets, Proc. Natl. Acad. Sci. USA \textbf{102}, 2254--2259 (2005).
+
+\bibitem{smith03} E.~Smith, J.~D.~Farmer, L.~Gillemot and S.~Krishnamurthy, Statistical theory of the continuous double auction, Quant. Finance \textbf{3}, 481--514 (2003).
+
+\bibitem{lillo05} F.~Lillo, S.~Mike and J.~D.~Farmer, Theory for long memory in supply and demand, Phys. Rev. E \textbf{71}, 066122 (2005).
+
+\bibitem{sato} Y.~Sato and K.~Kanazawa, Inferring microscopic financial information from the long memory in market-order flow: a quantitative test of the Lillo-Mike-Farmer model, Phys. Rev. Lett. \textbf{131}, 197401 (2023).
+
+\bibitem{bmp} J.-P.~Bouchaud, M.~M\'ezard and M.~Potters, Statistical properties of stock order books: empirical results and models, Quant. Finance \textbf{2}, 251--256 (2002).
+
+\bibitem{mike} S.~Mike and J.~D.~Farmer, An empirical behavioral model of liquidity and volatility, J. Econ. Dyn. Control \textbf{32}, 200--234 (2008).
+
+\bibitem{huang} W.~Huang, C.-A.~Lehalle and M.~Rosenbaum, Simulating and analyzing order book data: the queue-reactive model, J. Am. Stat. Assoc. \textbf{110}, 107--122 (2015).
+
+\bibitem{eisler} Z.~Eisler, J.-P.~Bouchaud and J.~Kockelkoren, The price impact of order book events: market orders, limit orders and cancellations, Quant. Finance \textbf{12}, 1395--1419 (2012).
+
+\bibitem{cont} R.~Cont and A.~de~Larrard, Price dynamics in a Markovian limit order market, SIAM J. Financ. Math. \textbf{4}, 1--25 (2013).
+
+\end{thebibliography}
+
+
+\end{document}
