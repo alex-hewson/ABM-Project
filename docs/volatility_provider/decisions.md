@@ -169,7 +169,8 @@ model that matches the stylised facts, with no crash needed.
   completely; there are no ordinary fixed-depth providers alongside them.
 - **Not addressed:** the size of the spread. It is set mainly by the mean entry depth λ₀ = 100 ticks;
   volatility providers would make the spread change with volatility but not make it small.
-- **Implementation** (`abm/volatility_provider.py`; `run_simulation(volatility=...)`):
+- **Implementation** (`abm/volatility_provider.py`, moved to `abm/agents/volatility_provider.py` on
+  8 December 2026; `run_simulation(volatility=...)`):
   - `VolatilityGauge` works out the depth once per step from the mid-prices up to the end of the step
     before, and every provider receives it, as Eq. 4's λ(t) is passed in. It uses no random numbers:
     with C = 0 a run is identical, step for step, to the fixed-depth run (tested).

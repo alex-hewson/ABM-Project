@@ -17,7 +17,7 @@ import numpy as np
 
 from abm.orderbook import Side
 from abm.buy_probability import ConstantSide, BoundedRandomWalk, MeanRevertingWalk
-from abm.agents import AgentType, is_turn
+from abm.agents.preis import AgentType, is_turn
 from abm.simulation import run_simulation, check_stability_condition, Shock, SHOCK_AGENT_ID, _turn_lists
 
 

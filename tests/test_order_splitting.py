@@ -1,5 +1,5 @@
 """
-Tests for order splitting (abm/order_splitting.py; docs/takers/decisions.md, D42) and its trial
+Tests for order splitting (abm/agents/order_splitting.py; docs/takers/decisions.md, D42) and its trial
 (experiments/splitting_sweep.py). Run with:
 python -m tests.test_order_splitting   (from the project root)
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from abm.buy_probability import MeanRevertingWalk
-from abm.order_splitting import HiddenOrders, SplittingSettings
+from abm.agents.order_splitting import HiddenOrders, SplittingSettings
 from abm.orderbook import Side
 from abm.simulation import run_simulation
 from analysis.stylised import SIGN_LAGS, sign_autocorrelation
@@ -89,7 +89,7 @@ def test_simulation_with_splitters():
     check(f"and the plain takers have none ({lag1(plain):+.3f})", abs(lag1(plain)) < 0.03)
     check("the hidden order sizes are recorded", len(one.hidden_order_sizes) > 100 and one.hidden_order_sizes.min() >= 1)
     check("splitting needs the paper's unit takers", raises_value_error(lambda: run_simulation(
-        splitting=SplittingSettings(), taker_mix={__import__("abm.agents", fromlist=["AgentType"]).AgentType(1, 1): 125}, **KW)))
+        splitting=SplittingSettings(), taker_mix={__import__("abm.agents.preis", fromlist=["AgentType"]).AgentType(1, 1): 125}, **KW)))
 
 
 def test_price_statistics_use_the_mid_just_before_each_trade():

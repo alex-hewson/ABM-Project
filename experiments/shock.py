@@ -11,7 +11,7 @@ shock option), and the run goes on for --after steps. --buy injects a buy order 
 For every size the same seeds are used, so the runs are identical up to the shock. Size 0 is the
 control with no shock: it shows how much of a curve is noise.
 
---provider-mix and --taker-mix give the agents different speeds and order sizes (abm/agents.py,
+--provider-mix and --taker-mix give the agents different speeds and order sizes (abm/agents/preis.py,
 AgentType). Each item is K:COUNT, meaning COUNT agents that get a chance to act every K steps and
 place orders of K units. The counts must add up to 250. For example, a market of 4-step providers,
 and one with all three types:
@@ -22,7 +22,7 @@ and one with all three types:
 INTERVAL/SIZE:COUNT sets the two separately, e.g. 4/1:250 for unit orders every 4 steps. Without
 these options every agent is the paper's (1:250).
 
---value-traders N turns N of the 250 takers into value traders (abm/agents.py, ValueTrader), which
+--value-traders N turns N of the 250 takers into value traders (abm/agents/value_trader.py), which
 buy when the price is below their own value and sell when it is above. Their values are estimates of
 the asset's true value, which only moves with news (docs/decisions.md, D30). --true-value-step sets
 how much it moves each step, and --value-spread how far apart the traders' estimates are (mean error,
@@ -33,7 +33,7 @@ in ticks):
 --news-chance, --news-jump and --news-jump-spread add news, jumps in the true value at random times,
 as in experiments/run.py (docs/decisions.md, D32). They need value traders.
 
---momentum-traders N turns N of the takers into momentum traders (abm/agents.py, MomentumTrader),
+--momentum-traders N turns N of the takers into momentum traders (abm/agents/momentum_trader.py),
 which follow the trend of the last --momentum-window mid-prices; --momentum-orders and
 --momentum-scale as in experiments/run.py. Value and momentum traders can be combined:
 
@@ -69,7 +69,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from abm.orderbook import Side
 from abm.simulation import run_simulation, Shock
 from analysis.recovery import window, mean_response, pre_shock_level, impact, recovered_fraction, time_to_recover

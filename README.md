@@ -52,7 +52,7 @@ lines). The tail widths match the paper's Fig. 4b to within reading error: for e
 
 | Folder | Contents |
 |---|---|
-| `abm/` | The model: `orderbook.py` (matching engine), `agents.py` (liquidity providers / takers, agent types with different speeds and order sizes, value traders, which react to the price, and momentum traders, which follow the trend), `buy_probability.py` (how the takers' buy probability changes over time, Figs. 3 and 4), `measurement_agents.py` (agents that only measure: the queues, the mid-price, volatility, the trend, and every trade; D47), `volatility_provider.py`, `order_splitting.py`, `placement.py` (later agents, see below), `simulation.py` (step loop, runs agents through orderbook) |
+| `abm/` | The model: `orderbook.py` (matching engine), `agents/` (the trading agents, one file per kind: `preis.py` for the paper's liquidity providers and takers and the agent types with different speeds and order sizes, `value_trader.py` (react to the price), `momentum_trader.py` (follow the trend), and the later agents `volatility_provider.py`, `order_splitting.py` and `placement.py`, see below), `buy_probability.py` (how the takers' buy probability changes over time, Figs. 3 and 4), `measurement_agents.py` (agents that only measure: the queues, the mid-price, volatility, the trend, and every trade; D47), `volatility_provider.py` (stand-in so old result files still open; the code is in `agents/`), `simulation.py` (step loop, runs agents through orderbook) |
 | `analysis/` | Measurements on one simulation's output: `prices.py` (price series), `hurst.py` (Hurst exponent), `returns.py` (return distributions), `depth_profile.py` (depth profile + lognormal fit), `recovery.py` (how far a shock moves the book and how much is undone), `autocorr.py` (autocorrelation of price changes and of their size, i.e. volatility clustering) |
 | `experiments/` | Reproducing the paper's figures: `run.py` (runs many simulations and saves the results), `plot.py` (draws Fig. 2, 3 or 4 from saved results, or compares several results files); `checkpoint.py` and `provenance.py` are support code these two use, not called directly; `common.py` holds helpers shared by several experiment scripts, so that none imports another for them. `shock.py` is the shock test: one large market order, then the book is watched as it refills. `evidence/` holds the scripts that draw the figures for progress summaries and meetings from saved results (`python experiments/evidence/make_figure.py`, and so on); the figures go to `results/evidence/` |
 | `tests/` | One test file per file above |
@@ -82,7 +82,7 @@ experiments/plot.py       reads saved .pkl files, draws a figure
 ```
 
 Suggested reading order for the code: `abm/orderbook.py` first (what one order book does), then
-`abm/agents.py`, `abm/buy_probability.py`, `abm/measurement_agents.py` and `abm/simulation.py` (what runs on top of it), then whichever
+`abm/agents/preis.py`, `abm/buy_probability.py`, `abm/measurement_agents.py` and `abm/simulation.py` (what runs on top of it), then whichever
 `analysis/*.py` file matches the quantity of interest. `experiments/` only
 orchestrates those pieces at scale — there is no separate model logic there.
 
@@ -275,7 +275,7 @@ python -m experiments.emini_compare compare            # table and figure: resul
 ### Volatility provider trial
 
 Providers whose entry depth follows the recent volatility of the mid-price instead of Eq. 4
-(`abm/volatility_provider.py`; `docs/volatility_provider/decisions.md`, D38-D39), switched on with
+(`abm/agents/volatility_provider.py`; `docs/volatility_provider/decisions.md`, D38-D39), switched on with
 `run_simulation(volatility=VolatilitySettings(...))`. The trial runs every combination of their
 settings from the Fig. 4 setup, plus Fig. 4 and a fixed-depth control, and checks each against the
 D38 pass/fail test in trade time, on the mid-price:
@@ -301,7 +301,7 @@ python -m experiments.lambda_sweep collect
 ### Order splitting trial
 
 A share of the takers become splitters, who work through hidden large orders one unit at a time, after
-Lillo, Mike and Farmer (2005) (`abm/order_splitting.py`; `docs/takers/decisions.md`, D42), switched
+Lillo, Mike and Farmer (2005) (`abm/agents/order_splitting.py`; `docs/takers/decisions.md`, D42), switched
 on with `run_simulation(splitting=SplittingSettings(...))`. The trial runs every combination of the
 share of splitters, the number of hidden orders, the size exponent, q(t) on or off, and λ₀ = 100 or 7,
 and compares the sign autocorrelation of trades with the E-mini's (D41):
@@ -315,7 +315,7 @@ python -m experiments.splitting_sweep collect
 ### Placement trial
 
 Providers that place limit orders at a distance from the best price on their own side, drawn from
-Bouchaud, Mézard and Potters' power law or Mike and Farmer's Student t (`abm/placement.py`;
+Bouchaud, Mézard and Potters' power law or Mike and Farmer's Student t (`abm/agents/placement.py`;
 `docs/providers/decisions.md`, D45), switched on with `run_simulation(placement=PlacementSettings(...))`.
 The trial runs both distributions, with crossing orders drawn again or allowed to trade, against the
 paper's providers, with splitting and with random takers:

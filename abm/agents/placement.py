@@ -28,7 +28,7 @@ import random
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from abm.agents import LiquidityProvider
+from abm.agents.preis import LiquidityProvider
 from abm.orderbook import OrderBook, Side
 
 RULES = ("bmp", "student")

@@ -84,12 +84,14 @@ own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` 
     since no agent reads it yet and taking it every step is slow; the rest of what it publishes is
     cheap and always available.
   - The volatility agent is the measuring part of the old `VolatilityGauge`; the depth rule is now
-    `volatility_depth` in `abm/volatility_provider.py`. `VolatilitySettings` keeps all the settings:
+    `volatility_depth` in `abm/volatility_provider.py` (moved to `abm/agents/volatility_provider.py` on
+    8 December 2026). `VolatilitySettings` keeps all the settings:
     measure, k, window, memory and long_memory are the agent's; form and coupling are the providers'.
   - The trend agent publishes its moves at the end of a step, and the momentum traders use them in
     the next step, as before. `TrendReader` moved into `abm/measurement_agents.py` (still importable
-    from `abm/agents.py`). The momentum traders' typical size of a signal stays with them, as part of
-    their decision.
+    from `abm/agents.py`; on 8 December 2026 `abm/agents.py` was split into the folder `abm/agents/`,
+    and `TrendReader` is now imported only from `abm/measurement_agents.py`). The momentum traders'
+    typical size of a signal stays with them, as part of their decision.
   - `run_simulation(trade_summary_block=...)` sets the event summariser's block (1 step by default).
   - What stays in the simulation loop: the step-by-step state of the trading agents and of the outside
     processes (q(t), λ(t), the true value, news, the Poisson trader and the shock), which are not

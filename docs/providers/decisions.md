@@ -113,7 +113,8 @@ and how they respond to the order flow (branch `provider-placement`). Earlier de
   4 runs of 120,000 steps, the first 20,000 left out. Judged by the D38 tests on the mid-price (D43),
   and set beside the E-mini on the sign autocorrelation (D41), the response function and the
   mid-price moves (D44), the spread and its share at one tick, and the queue at the best price.
-- **Implementation** (`abm/placement.py`; `run_simulation(placement=...)`; `experiments/placement_sweep.py`;
+- **Implementation** (`abm/placement.py`, moved to `abm/agents/placement.py` on 8 December 2026;
+  `run_simulation(placement=...)`; `experiments/placement_sweep.py`;
   `cluster/placement_sweep.slurm`, jobs 0–19):
   - The Bouchaud et al. distances are drawn from a table of Δ = −1 to 3,100 (the taper makes the
     rest negligible, e^−30); the Student t as a normal over the square root of a chi-squared divided

@@ -1,5 +1,5 @@
 """
-Tests for placement from the best price (abm/placement.py; docs/providers/decisions.md, D45) and its
+Tests for placement from the best price (abm/agents/placement.py; docs/providers/decisions.md, D45) and its
 trial (experiments/placement_sweep.py). Run with:
 python -m tests.test_placement   (from the project root)
 """
@@ -14,7 +14,7 @@ import numpy as np
 
 from abm.buy_probability import MeanRevertingWalk
 from abm.orderbook import OrderBook, Side
-from abm.placement import DistanceSampler, PlacementSettings, reference_price
+from abm.agents.placement import DistanceSampler, PlacementSettings, reference_price
 from abm.simulation import run_simulation
 from experiments import placement_sweep as sweep
 from experiments.run import PARAMS

@@ -12,7 +12,7 @@ Parameters are the paper's (alpha=0.15, mu=0.025, delta=0.025, lambda_0=100, q_p
 --depth-coupling C (with --flow mean-reverting) makes the providers' entry depth follow Eq. 4,
 lambda(t) = lambda_0 (1 + |q(t) - 1/2| / sqrt(<(q - 1/2)^2>) * C), for Fig. 4 (paper: C = 10).
 
---value-fraction F turns that share of the takers into value traders (abm/agents.py, ValueTrader;
+--value-fraction F turns that share of the takers into value traders (abm/agents/value_trader.py;
 docs/decisions.md, D28), e.g. 0.2 gives 25, 50 and 100 of them for N_A = 125, 250 and 500.
 --true-value-step sets how much the true value they estimate moves each step (news), and
 --value-spread how far apart their estimates are (docs/decisions.md, D30).
@@ -21,13 +21,13 @@ docs/decisions.md, D32), by a random size around --news-jump ticks (spread --new
 --poisson-chance P adds the Poisson trader (docs/decisions.md, D34): with chance P each step it places
 one market order of --poisson-rate units per step since its last order, buy or sell at random.
 
---provider-types and --taker-types give the agents different speeds and order sizes (abm/agents.py,
+--provider-types and --taker-types give the agents different speeds and order sizes (abm/agents/preis.py,
 AgentType; docs/decisions.md, D27). Each K is a type that gets a chance to act every K steps and
 places orders of K units; the agents are split equally between the types listed, e.g.
 --taker-types 4 makes every taker place 4-unit orders every 4 steps, --provider-types 1 2 4 gives a
 third of the providers each type.
 
---momentum-fraction F turns that share of the takers into momentum traders (abm/agents.py,
+--momentum-fraction F turns that share of the takers into momentum traders (abm/agents/momentum_trader.py,
 MomentumTrader; docs/decisions.md, D31), which follow the trend of the last --momentum-window
 mid-prices. --momentum-orders lists how many derivatives they see (1, 2 or 3; split equally), and
 --momentum-scale how strong a signal, in units of its typical size, makes them fairly sure.
@@ -75,7 +75,7 @@ import numpy as np
 
 from abm.buy_probability import BoundedRandomWalk, MeanRevertingWalk
 from abm.simulation import run_simulation
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from analysis.autocorr import change_autocorrelations
 from analysis.hurst import log_spaced_taus, rms_at_lags
 from analysis.prices import PRICE_DEFINITIONS, mid_gaps, price_series

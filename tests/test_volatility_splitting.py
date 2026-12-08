@@ -9,7 +9,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from abm.order_splitting import SplittingSettings
+from abm.agents.order_splitting import SplittingSettings
 from experiments import volatility_splitting_sweep as sweep
 from experiments import volatility_sweep as first
 

@@ -45,9 +45,9 @@ import numpy as np
 
 from typing import Optional
 
-from abm.order_splitting import SplittingSettings
+from abm.agents.order_splitting import SplittingSettings
 from abm.simulation import run_simulation
-from abm.volatility_provider import VolatilitySettings
+from abm.agents.volatility_provider import VolatilitySettings
 from analysis.stylised import KURTOSIS_LAGS, LAGS, PRICE, stylised_facts
 from experiments import run as runner
 from experiments.common import trade_segment

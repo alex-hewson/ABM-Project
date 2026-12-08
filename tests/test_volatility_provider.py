@@ -1,5 +1,5 @@
 """
-Tests for the volatility providers (abm/volatility_provider.py; docs/volatility_provider/decisions.md,
+Tests for the volatility providers (abm/agents/volatility_provider.py; docs/volatility_provider/decisions.md,
 D39) and their trial (experiments/volatility_sweep.py). Run with:
 python -m tests.test_volatility_provider   (from the project root)
 """
@@ -15,7 +15,7 @@ import numpy as np
 from abm.buy_probability import MeanRevertingWalk
 from abm.simulation import run_simulation
 from abm.measurement_agents import FadingMean, VolatilityAgent
-from abm.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
+from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
 from experiments import volatility_sweep as sweep
 from experiments.run import PARAMS
 from tests.test_simulation import run_fingerprint
@@ -121,7 +121,7 @@ def test_simulation_with_volatility_providers():
     check("they cannot be combined with Eq. 4", raises_value_error(lambda: run_simulation(
         taker_flow=MeanRevertingWalk(), volatility=VolatilitySettings(), depth_coupling=10, q_rms=0.0158, **KW)))
     check("VolatilityProvider is a LiquidityProvider, so it acts the same way given the depth",
-          issubclass(VolatilityProvider, __import__("abm.agents", fromlist=["LiquidityProvider"]).LiquidityProvider))
+          issubclass(VolatilityProvider, __import__("abm.agents.preis", fromlist=["LiquidityProvider"]).LiquidityProvider))
 
 
 def test_sweep_grid_and_check():

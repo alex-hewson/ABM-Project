@@ -1,7 +1,7 @@
 """
 Simulation loop for the Preis et al. (2006) order book model.
 
-Wires together LiquidityProvider and LiquidityTaker agents (agents.py)
+Wires together the trading agents (abm/agents/)
 around the OrderBook matching engine (orderbook.py). 
 Cancellcation also occurs here, as it isn't agent behaviour (An agent can't cancel anothers resting order).
 Hence cancellation implemented here as a book-level sweep, with probability delta once per step (as in the paper)
@@ -36,12 +36,13 @@ from typing import Dict, List, Mapping, Optional, Sequence
 import numpy as np
 
 from abm.orderbook import OrderBook, Side, OrderResult
-from abm.agents import (LiquidityProvider, LiquidityTaker, ValueTrader, AgentType, draw_value_shift,
-                        MomentumTrader, TypicalSize, momentum_buy_probability)
+from abm.agents.preis import LiquidityProvider, LiquidityTaker, AgentType
+from abm.agents.value_trader import ValueTrader, draw_value_shift
+from abm.agents.momentum_trader import MomentumTrader, TypicalSize, momentum_buy_probability
 from abm.buy_probability import SideProbability
-from abm.order_splitting import HiddenOrders, SplittingSettings, SplittingTaker
-from abm.placement import DistanceSampler, PlacementCounts, PlacementSettings, PlacingProvider
-from abm.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
+from abm.agents.order_splitting import HiddenOrders, SplittingSettings, SplittingTaker
+from abm.agents.placement import DistanceSampler, PlacementCounts, PlacementSettings, PlacingProvider
+from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
 from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, TrendAgent,
                                     VolatilityAgent)
 
@@ -272,7 +273,7 @@ def run_simulation(
     the depth fixed at lambda_. It needs a taker_flow and q_rms. Providers and takers in a step use the
     same q(t). The values used are returned in result.lambda_series.
 
-    volatility (see abm/volatility_provider.py; docs/volatility_provider/decisions.md, D39) makes every
+    volatility (see abm/agents/volatility_provider.py; docs/volatility_provider/decisions.md, D39) makes every
     provider a VolatilityProvider: their mean entry depth follows the recent volatility of the mid-price,
     compared with its long-run average, instead of Eq. 4. The depth is worked out once per step from the
     mid-prices up to the end of the step before, and returned in result.lambda_series. None (the default)
@@ -298,7 +299,7 @@ def run_simulation(
     chance on every step. On its step an agent still acts with probability alpha (or mu), as before.
 
     n_value_traders turns that many of the n_agents takers into value traders (see ValueTrader in
-    agents.py); 0 (the default) leaves the run exactly as it was. They act at the same rate mu, so the
+    abm/agents/value_trader.py); 0 (the default) leaves the run exactly as it was. They act at the same rate mu, so the
     number of orders per step is unchanged. They all estimate the asset's true value, which does not
     depend on the price: it starts at the midpoint at the end of the pre-opening, then moves like a
     random walk, by a normally distributed step with standard deviation true_value_step ticks each
@@ -324,21 +325,21 @@ def run_simulation(
     returned in result.poisson_steps, result.poisson_sizes (+ buy, - sell) and result.poisson_unfilled.
 
     n_momentum_traders turns that many of the remaining takers into momentum traders (see
-    MomentumTrader in agents.py); 0 (the default) leaves the run exactly as it was. They act at the same
+    MomentumTrader in abm/agents/momentum_trader.py); 0 (the default) leaves the run exactly as it was. They act at the same
     rate mu. They read the trend from the mid-prices at the end of the last momentum_window steps, and
     momentum_orders says how many derivatives they see (1, 2 or 3); with several orders listed they are
     split equally between them (an order listed twice gets twice the share, e.g. (1, 1, 2) is two
     thirds order 1 and one third order 2). A trader buys with probability 1/2 + 1/2 tanh(predicted move /
     (momentum_scale x typical size)), where the predicted move (in ticks) is the fitted trend carried
     momentum_window steps forward, and the typical size is that of its order's predictions so far
-    (see TypicalSize in agents.py). momentum_scale = 1 means a signal of one typical size makes a
+    (see TypicalSize in abm/agents/momentum_trader.py). momentum_scale = 1 means a signal of one typical size makes a
     trader fairly sure (a 0.88 chance of following it); a larger value makes them more cautious. Until
     the window has filled, and for the first momentum_window steps after, they have no trend to follow
     (or no idea yet of its normal size) and buy or sell with equal chance. If taker_mix is given, it must add up to the takers left after value and momentum traders.
     The predicted moves are returned in result.trend_series.
 
     splitting turns a share of the takers into splitters (docs/takers/decisions.md, D42; see
-    abm/order_splitting.py); None (the default) leaves the run exactly as it was. A splitter acts like
+    abm/agents/order_splitting.py); None (the default) leaves the run exactly as it was. A splitter acts like
     a taker, with chance mu per step, but places one unit of one of splitting.n_hidden hidden orders,
     picked at random, on that order's side; hidden order sizes follow a power law with exponent
     splitting.alpha, and their sides are buys or sells with equal chance. The other takers are
@@ -347,7 +348,7 @@ def run_simulation(
     the paper's unit takers (no taker_mix).
 
     placement replaces how providers choose the price of a limit order (docs/providers/decisions.md,
-    D45; see abm/placement.py); None (the default) keeps the paper's exponential distance from the
+    D45; see abm/agents/placement.py); None (the default) keeps the paper's exponential distance from the
     mid-price. With it, the distance is measured from the best price on the order's own side and drawn
     from placement.rule ("bmp" or "student"); lambda_ is then not used for placement. Orders that would
     cross the spread are drawn again (placement.crossing = "redraw") or trade at once ("allow"). The

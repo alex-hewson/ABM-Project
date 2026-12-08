@@ -9,7 +9,7 @@ definitions (docs/decisions.md, D15).
 
 import numpy as np
 
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from experiments.run import split_into_types
 from experiments.run import (make_bin_edges, make_flow, describe_flow, make_config, run_one,
                              RETURN_BIN_EDGES, PRICE_DEFINITIONS, FLOWS)

@@ -11,15 +11,15 @@ import pickle
 
 import numpy as np
 
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from abm.buy_probability import MeanRevertingWalk
 from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, TrendAgent,
                                     VolatilityAgent)
-from abm.order_splitting import SplittingSettings
+from abm.agents.order_splitting import SplittingSettings
 from abm.orderbook import OrderBook, Side
-from abm.placement import PlacementSettings
+from abm.agents.placement import PlacementSettings
 from abm.simulation import Shock, run_simulation
-from abm.volatility_provider import VolatilitySettings
+from abm.agents.volatility_provider import VolatilitySettings
 
 
 def check(label, condition):

@@ -109,7 +109,8 @@ stays unique.
   another unit of the same order (1 minus one over the average size, α/(α − 1)). The lag-1 sign
   correlation is therefore about 1/(α·N), and with a share f of market orders from splitters (the rest
   from random takers with unrelated sides) about f²/(α·N). Measured with the hidden orders alone
-  (`abm/order_splitting.py`, 400,000 units each, f = 1):
+  (`abm/order_splitting.py`, moved to `abm/agents/order_splitting.py` on 8 December 2026; 400,000 units
+  each, f = 1):
 
   | | N = 1 | N = 2 | N = 5 |
   |---|---|---|---|
@@ -183,7 +184,8 @@ stays unique.
   4 runs of 120,000 steps, the first 20,000 left out. Judged by the D38 tests on the mid-price, and by
   the sign autocorrelation against the E-mini's per-order values (D41: γ, and the values at lags 1,
   10, 100 and 1,000). Also recorded: the number and sizes of hidden orders, and the largest per run.
-- **Implementation** (`abm/order_splitting.py`; `run_simulation(splitting=...)`; `experiments/splitting_sweep.py`;
+- **Implementation** (`abm/order_splitting.py`, moved to `abm/agents/order_splitting.py` on 8 December 2026;
+  `run_simulation(splitting=...)`; `experiments/splitting_sweep.py`;
   `cluster/splitting_sweep.slurm`, jobs 0–209):
   - Splitters take the place of the first round(f × N_A) takers. The takers that act in a step are
     drawn in a random order (`rng.sample`), so splitters' and random takers' orders are mixed.

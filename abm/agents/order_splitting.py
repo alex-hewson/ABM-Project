@@ -18,7 +18,7 @@ import random
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from abm.agents import LiquidityTaker
+from abm.agents.preis import LiquidityTaker
 from abm.orderbook import OrderBook, OrderResult, Side
 
 

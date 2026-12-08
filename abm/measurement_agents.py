@@ -31,8 +31,8 @@ import numpy as np
 
 from abm.orderbook import OrderBook, Side
 
-if TYPE_CHECKING:                       # only for type hints: abm.volatility_provider imports the agents
-    from abm.volatility_provider import VolatilitySettings
+if TYPE_CHECKING:                       # only for type hints: abm.agents.volatility_provider imports the agents
+    from abm.agents.volatility_provider import VolatilitySettings
 
 
 class QueueAgent:

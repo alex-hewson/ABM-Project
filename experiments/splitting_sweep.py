@@ -37,7 +37,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from abm.order_splitting import SplittingSettings
+from abm.agents.order_splitting import SplittingSettings
 from abm.simulation import run_simulation
 from analysis.stylised import KURTOSIS_LAGS, LAGS, PRICE, SIGN_LAGS, stylised_facts
 from experiments import run as runner

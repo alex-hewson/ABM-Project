@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from analysis.hurst import local_slopes
 from experiments.run import DEPTH_AGENTS
 

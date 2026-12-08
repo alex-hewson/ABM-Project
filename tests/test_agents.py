@@ -10,9 +10,10 @@ side probabilities q_provider / q_taker decide bid vs ask / buy vs sell.
 import random
 
 from abm.orderbook import OrderBook, Side, OrderResult
-from abm.agents import (LiquidityProvider, LiquidityTaker, AgentType, is_turn, ValueTrader,
-                        draw_value_shift, market_price, TrendReader, TypicalSize, MomentumTrader,
-                        momentum_buy_probability)
+from abm.agents.preis import LiquidityProvider, LiquidityTaker, AgentType, is_turn
+from abm.agents.value_trader import ValueTrader, draw_value_shift, market_price
+from abm.agents.momentum_trader import TypicalSize, MomentumTrader, momentum_buy_probability
+from abm.measurement_agents import TrendReader
 import numpy as np
 
 

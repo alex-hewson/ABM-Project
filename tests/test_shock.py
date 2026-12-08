@@ -7,7 +7,7 @@ physics (the shock itself is tested in tests/test_simulation.py).
 
 import numpy as np
 
-from abm.agents import AgentType
+from abm.agents.preis import AgentType
 from experiments.shock import run_one, parse_mix, describe_mix, BEFORE, QUANTITIES
 
 
