@@ -14,7 +14,8 @@ import numpy as np
 
 from abm.buy_probability import MeanRevertingWalk
 from abm.simulation import run_simulation
-from abm.volatility_provider import FadingMean, VolatilityGauge, VolatilityProvider, VolatilitySettings
+from abm.measurement_agents import FadingMean, VolatilityAgent
+from abm.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
 from experiments import volatility_sweep as sweep
 from experiments.run import PARAMS
 from tests.test_simulation import run_fingerprint
@@ -61,25 +62,25 @@ def test_measures_on_a_known_series():
     # The mid-price rises by 1 every step: every 2-step change is +2.
     steady = [float(i) for i in range(40)]
     for memory in ("fixed", "fading"):
-        std = feed(VolatilityGauge(VolatilitySettings(measure="std", k=2, window=10, memory=memory), 100), steady)
-        absolute = feed(VolatilityGauge(VolatilitySettings(measure="abs", k=2, window=10, memory=memory), 100), steady)
+        std = feed(VolatilityAgent(VolatilitySettings(measure="std", k=2, window=10, memory=memory)), steady)
+        absolute = feed(VolatilityAgent(VolatilitySettings(measure="abs", k=2, window=10, memory=memory)), steady)
         check(f"{memory}: a steady one-way move has standard deviation 0", abs(std.recent()) < 1e-9)
         check(f"{memory}: and mean absolute change 2", abs(absolute.recent() - 2.0) < 1e-9)
     # Up 1, down 1, alternately: 1-step changes are +1, -1, +1, ...
     zigzag = [float(i % 2) for i in range(41)]
-    g = feed(VolatilityGauge(VolatilitySettings(measure="std", k=1, window=11, memory="fixed"), 100), zigzag)
+    g = feed(VolatilityAgent(VolatilitySettings(measure="std", k=1, window=11, memory="fixed")), zigzag)
     check("a +1/-1 zigzag over an even window has standard deviation 1", abs(g.recent() - 1.0) < 1e-9)
     check("the fixed window holds W - k changes", len(g.changes) == 10)
 
 
 def test_no_reaction_until_the_window_has_filled():
-    g = VolatilityGauge(VolatilitySettings(k=5, window=20), 100)
+    g = VolatilityAgent(VolatilitySettings(k=5, window=20))
     rng = np.random.default_rng(0)
     mids = np.cumsum(rng.standard_normal(60)) * 10
     for i, m in enumerate(mids):
         g.update(m)
         if g.n_changes < g.needed:
-            assert g.depth() == 100 and g.ratio == 1.0
+            assert volatility_depth(g.s, 100, g.ratio) == 100 and g.ratio == 1.0
     check("depth lambda_0 and R = 1 until W - k changes have been seen", g.n_changes >= g.needed)
     g.update(None)
     check("a step with no mid-price is skipped", g.n_changes == len(mids) - 5)
@@ -88,18 +89,16 @@ def test_no_reaction_until_the_window_has_filled():
 def test_forms_of_the_reaction():
     for ratio, widen, linear in ((1.0, 100, 100), (2.0, 200, 200), (0.5, 100, 50)):
         for form, expected in (("widen", widen), ("linear", linear)):
-            g = VolatilityGauge(VolatilitySettings(form=form, coupling=1.0), 100)
-            g.ratio = ratio
-            check(f"{form}, R = {ratio}: depth {expected}", abs(g.depth() - expected) < 1e-9)
-    g = VolatilityGauge(VolatilitySettings(form="linear", coupling=1.0), 100)
-    g.ratio = 0.0
-    check("the depth never goes below one tick", g.depth() == 1.0)
+            depth = volatility_depth(VolatilitySettings(form=form, coupling=1.0), 100, ratio)
+            check(f"{form}, R = {ratio}: depth {expected}", abs(depth - expected) < 1e-9)
+    check("the depth never goes below one tick",
+          volatility_depth(VolatilitySettings(form="linear", coupling=1.0), 100, 0.0) == 1.0)
 
 
 def test_ratio_against_the_long_run_average():
     rng = np.random.default_rng(1)
     quiet = list(np.cumsum(rng.standard_normal(3000)))
-    g = feed(VolatilityGauge(VolatilitySettings(k=5, window=50, long_memory=1000), 100), quiet)
+    g = feed(VolatilityAgent(VolatilitySettings(k=5, window=50, long_memory=1000)), quiet)
     check(f"in steady conditions R stays near 1 ({g.ratio:.2f})", 0.6 < g.ratio < 1.6)
     burst = list(quiet[-1] + np.cumsum(rng.standard_normal(60) * 5))
     feed(g, burst)
@@ -112,7 +111,7 @@ KW = dict(n_agents=125, n_steps=3000, seed=4, **PARAMS)
 def test_simulation_with_volatility_providers():
     fixed = run_simulation(taker_flow=MeanRevertingWalk(), **KW)
     c0 = run_simulation(taker_flow=MeanRevertingWalk(), volatility=VolatilitySettings(coupling=0.0), **KW)
-    check("with C = 0 the run is identical to the fixed-depth run (the gauge uses no random numbers)",
+    check("with C = 0 the run is identical to the fixed-depth run (the volatility agent uses no random numbers)",
           run_fingerprint(fixed) == run_fingerprint(c0))
     widen = run_simulation(taker_flow=MeanRevertingWalk(), volatility=VolatilitySettings(form="widen"), **KW)
     linear = run_simulation(taker_flow=MeanRevertingWalk(), volatility=VolatilitySettings(form="linear"), **KW)

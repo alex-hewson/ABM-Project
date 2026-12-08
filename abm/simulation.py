@@ -19,6 +19,7 @@ N(t+1) = (N(t) + alpha*N_A) - (N(t) + alpha*N_A)*delta - mu*N_A:
   1. Providers act (submit limit orders)
   2. Cancellation sweep over all resting orders (including this step's new ones)
   3. Takers act (submit market orders)
+  4. The measurement agents observe the book (abm/measurement_agents.py, D47)
 
 This ordering is what makes the equilibrium depth match the paper's Eq. 2-3.
 A freshly-placed order can be cancelled in the step it was created, and takers
@@ -29,7 +30,6 @@ from __future__ import annotations
 
 import itertools
 import random
-from collections import deque
 from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Sequence
 
@@ -37,11 +37,13 @@ import numpy as np
 
 from abm.orderbook import OrderBook, Side, OrderResult
 from abm.agents import (LiquidityProvider, LiquidityTaker, ValueTrader, AgentType, draw_value_shift,
-                        MomentumTrader, TrendReader, TypicalSize, momentum_buy_probability)
+                        MomentumTrader, TypicalSize, momentum_buy_probability)
 from abm.buy_probability import SideProbability
 from abm.order_splitting import HiddenOrders, SplittingSettings, SplittingTaker
 from abm.placement import DistanceSampler, PlacementCounts, PlacementSettings, PlacingProvider
-from abm.volatility_provider import VolatilityGauge, VolatilityProvider, VolatilitySettings
+from abm.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
+from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, TrendAgent,
+                                    VolatilityAgent)
 
 
 SHOCK_AGENT_ID = -1    # agent_id on the shock's orders, so its trades can be told apart
@@ -142,21 +144,6 @@ class SimulationResult:
     value_shifts: np.ndarray = field(default_factory=lambda: np.empty(0))
 
 
-def _accumulate_depth(book: OrderBook, depth_sum: Dict[int, int]) -> int:
-    """Add the book's current depth, keyed by half-tick offset from the midpoint,
-    into depth_sum. Returns 1 if a snapshot was taken, 0 if there is no midpoint
-    (one side of the book empty)."""
-    best_bid, best_ask = book.best_bid(), book.best_ask()
-    if best_bid is None or best_ask is None:
-        return 0
-    mid2 = best_bid + best_ask   # twice the midpoint
-    for side in (Side.BID, Side.ASK):
-        for price, n_orders in book.depth_profile(side).items():
-            key = 2 * price - mid2
-            depth_sum[key] = depth_sum.get(key, 0) + n_orders
-    return 1
-
-
 def check_stability_condition(alpha: float, mu: float, delta: float) -> None:
     """
     Paper's Eq. 1-3: the book only stays populated in equilibrium if
@@ -219,6 +206,7 @@ def run_simulation(
     method: str = "fast",
     keep_trades: bool = True,
     record_trade_prices: bool = False,
+    trade_summary_block: int = 1,
     taker_flow: Optional[SideProbability] = None,
     depth_coupling: float = 0.0,
     q_rms: Optional[float] = None,
@@ -266,7 +254,8 @@ def run_simulation(
                 faster; use for long runs.
 
     record_trade_prices=True stores the first / last / median / mean trade price
-    of every step (result.trade_price_steps) in a compact form.
+    of every step (result.trade_price_steps) in a compact form. With trade_summary_block above 1 (the
+    event summariser's block, D47) each entry covers that many steps instead of one.
     keep_trades=False stops the book keeping a Trade object per trade, which
     saves a lot of memory in long runs (result.book.trades is then empty;
     result.n_trades still counts the trades).
@@ -415,25 +404,16 @@ def run_simulation(
     news_rng = random.Random(None if seed is None else f"news-{seed}")
     poisson_rng = random.Random(None if seed is None else f"poisson-{seed}")    # the same for the Poisson trader
     split_rng = random.Random(None if seed is None else f"split-{seed}")        # and for the hidden orders
-    step_trade_prices: List[int] = []     # prices of the trades in the current step
-    all_trade_steps: List[int] = []       # with record_trades: the step and price of every trade
-    all_trade_prices: List[int] = []
-    all_trade_mids: List[float] = []      # with record_trades: the mid-price just before every trade
-    now = [-1]                            # the step being run; -1 in the pre-opening, whose trades are not kept
-
-    def on_trade(price: int) -> None:
-        if record_trade_prices:
-            step_trade_prices.append(price)
-        if record_trades and now[0] >= 0:
-            all_trade_steps.append(now[0])
-            all_trade_prices.append(price)
-            # The book calls this before it removes the filled order, so the book is still as it was
-            # just before the trade.
-            mid = book.mid_price()
-            all_trade_mids.append(float("nan") if mid is None else float(mid))
-
-    book = OrderBook(keep_trades=keep_trades,
-                     on_trade=on_trade if (record_trade_prices or record_trades) else None)
+    # Measurement agents (D47). The event recorder listens to the book's trades as they happen; the
+    # others observe at the end of each step. None of them uses random numbers.
+    recorder = EventRecorder(keep_log=record_trades) if (record_trade_prices or record_trades) else None
+    book = OrderBook(keep_trades=keep_trades, on_trade=recorder.on_trade if recorder is not None else None)
+    if recorder is not None:
+        recorder.book = book
+    queue_agent = QueueAgent(n_steps, record_sides=record_sides, snapshot_from=depth_record_from,
+                             snapshot_every=depth_record_every)
+    mid_agent = MidPriceAgent()
+    summariser = EventSummariser(recorder, n_steps, block=trade_summary_block) if record_trade_prices else None
 
     # Agents are created type by type. Within a type, agent i gets offset i % interval, which spreads
     # that type evenly over the steps. With the default mix this is the paper's population.
@@ -444,7 +424,7 @@ def run_simulation(
                        interval=agent_type.interval, size=agent_type.size, offset=i % agent_type.interval)
         for agent_type, count in provider_mix.items() for i in range(count)
     ]
-    gauge = VolatilityGauge(volatility, lambda_) if volatility is not None else None
+    volatility_agent = VolatilityAgent(volatility, mid_agent) if volatility is not None else None
     # Placement from the best price (D45): every provider uses the same distribution and shares one
     # set of counts. They keep their ids, rates and turns.
     placement_counts = PlacementCounts() if placement is not None else None
@@ -480,9 +460,11 @@ def run_simulation(
         for i in range(n_momentum_traders)
     ]
     orders = list(dict.fromkeys(listed))                   # each order once, for reading the trends
-    trend_reader = TrendReader(momentum_window) if momentum_traders else None
+    trend_agent = TrendAgent(momentum_window, orders, n_steps, mid_agent) if momentum_traders else None
     typical = {order: TypicalSize() for order in orders}        # each order's typical prediction size
-    recent_mids: deque = deque(maxlen=momentum_window)     # end-of-step mid-prices, for the trend
+    # The measurement agents in the order they observe at the end of a step (D47).
+    measurers = [a for a in (recorder, queue_agent, mid_agent, volatility_agent, trend_agent, summariser)
+                 if a is not None]
     provider_turns, taker_turns, value_turns = _turn_lists(providers), _turn_lists(takers), _turn_lists(value_traders)
     momentum_turns = _turn_lists(momentum_traders)
 
@@ -574,23 +556,11 @@ def run_simulation(
 
     # --- Pre-opening: providers only, so takers never face an empty book ---
     for t in range(pre_opening_steps):
-        providers_act(t)
-    step_trade_prices.clear()    # any pre-opening trades don't belong to a recorded step
+        providers_act(t)                         # (the event recorder ignores pre-opening trades)
 
-    trade_price_steps = {name: np.full(n_steps, np.nan) for name in ("first", "last", "median", "mean")} \
-        if record_trade_prices else {}
-    mid_price_series: List[Optional[float]] = []
-    total_orders_series: List[int] = []
     n_match_failures = 0
-    depth_sum: Dict[int, int] = {}
-    n_depth_snapshots = 0
     q_taker_series = np.empty(n_steps) if taker_flow is not None else np.empty(0)
-    lambda_series = np.empty(n_steps) if (depth_coupling > 0 or gauge is not None) else np.empty(0)
-    n_side = n_steps if record_sides else 0
-    best_bid_series, best_ask_series = np.full(n_side, np.nan), np.full(n_side, np.nan)
-    n_bids_series, n_asks_series = np.zeros(n_side, dtype=int), np.zeros(n_side, dtype=int)
-    bid_volume_series, ask_volume_series = np.zeros(n_side, dtype=int), np.zeros(n_side, dtype=int)
-    best_bid_size_series, best_ask_size_series = np.zeros(n_side, dtype=int), np.zeros(n_side, dtype=int)
+    lambda_series = np.empty(n_steps) if (depth_coupling > 0 or volatility_agent is not None) else np.empty(0)
     shock_unfilled = 0
     true_value_series = np.empty(n_steps) if value_traders else np.empty(0)
     news_steps: List[int] = []
@@ -599,7 +569,6 @@ def run_simulation(
     poisson_sizes: List[int] = []
     poisson_unfilled: List[int] = []
     poisson_last = 0                           # step of the Poisson trader's last order (start: step 0)
-    trend_series = {order: np.zeros(n_steps) for order in orders}
     # The true value starts where the pre-opening left the market (the start price if the book still
     # has no midpoint). It does not depend on the price after that.
     true_value = book.mid_price()
@@ -607,14 +576,15 @@ def run_simulation(
 
     for t in range(pre_opening_steps, pre_opening_steps + n_steps):
         step = t - pre_opening_steps
-        now[0] = step
+        if recorder is not None:
+            recorder.begin_step(step)
         q_now = taker_flow.q if taker_flow is not None else None     # this step's q, used all step
         lambda_now = None
         if depth_coupling > 0:                  # Eq. 4
             lambda_now = lambda_ * (1 + abs(q_now - 0.5) / q_rms * depth_coupling)
             lambda_series[step] = lambda_now
-        elif gauge is not None:                 # volatility providers (D39)
-            lambda_now = gauge.depth()
+        elif volatility_agent is not None:      # volatility providers (D39), from R published last step
+            lambda_now = volatility_depth(volatility, lambda_, volatility_agent.ratio)
             lambda_series[step] = lambda_now
 
         providers_act(t, lambda_now)            # 1. Providers act
@@ -623,10 +593,9 @@ def run_simulation(
             true_value_series[step] = true_value
         buy_chance: Dict[int, float] = {}
         if momentum_traders:
-            full = len(recent_mids) == momentum_window
+            full = trend_agent.full             # moves published by the trend agent last step
             for order in orders:
-                move = trend_reader.predicted_move(recent_mids, order) if full else 0.0
-                trend_series[order][step] = move
+                move = trend_agent.moves[order]
                 size = typical[order]
                 # Compared with the typical size of the earlier predictions, then added to it.
                 warmed_up = size.count >= momentum_window and size.value > 0
@@ -662,58 +631,31 @@ def run_simulation(
             poisson_unfilled.append(size - (book.volume_traded - traded_before))
             poisson_last = step
 
-        mid_now = book.mid_price()
-        mid_price_series.append(mid_now)
-        if momentum_traders and mid_now is not None:
-            recent_mids.append(mid_now)
-        if gauge is not None:
-            gauge.update(mid_now)
-        total_orders_series.append(book.total_orders())
-        if record_sides:
-            best_bid, best_ask = book.best_bid(), book.best_ask()
-            if best_bid is not None:
-                best_bid_series[step] = best_bid
-                best_bid_size_series[step] = book.depth_at(Side.BID, best_bid)
-            if best_ask is not None:
-                best_ask_series[step] = best_ask
-                best_ask_size_series[step] = book.depth_at(Side.ASK, best_ask)
-            n_bids_series[step] = book.orders_on(Side.BID)
-            n_asks_series[step] = book.orders_on(Side.ASK)
-            bid_volume_series[step] = book.volume_on(Side.BID)
-            ask_volume_series[step] = book.volume_on(Side.ASK)
-
-        if record_trade_prices and step_trade_prices:
-            trade_price_steps["first"][step] = step_trade_prices[0]
-            trade_price_steps["last"][step] = step_trade_prices[-1]
-            trade_price_steps["median"][step] = sorted(step_trade_prices)[len(step_trade_prices) // 2]
-            trade_price_steps["mean"][step] = sum(step_trade_prices) / len(step_trade_prices)
-            step_trade_prices.clear()
-        if (depth_record_from is not None and step >= depth_record_from
-                and (step - depth_record_from) % depth_record_every == 0):
-            n_depth_snapshots += _accumulate_depth(book, depth_sum)
+        for agent in measurers:                 # 4. The measurement agents observe (D47)
+            agent.observe(book, step)
 
     return SimulationResult(
-        mid_price_series=mid_price_series,
-        total_orders_series=total_orders_series,
+        mid_price_series=mid_agent.series,
+        total_orders_series=queue_agent.total_orders_series,
         n_match_failures=n_match_failures,
         n_trades=book.n_trades,
         book=book,
-        depth_profile_sum=depth_sum,
-        n_depth_snapshots=n_depth_snapshots,
-        trade_price_steps=trade_price_steps,
+        depth_profile_sum=queue_agent.depth_sum,
+        n_depth_snapshots=queue_agent.n_snapshots,
+        trade_price_steps=summariser.summaries if summariser is not None else {},
         q_taker_series=q_taker_series,
         lambda_series=lambda_series,
-        best_bid_series=best_bid_series,
-        best_ask_series=best_ask_series,
-        n_bids_series=n_bids_series,
-        n_asks_series=n_asks_series,
-        bid_volume_series=bid_volume_series,
-        ask_volume_series=ask_volume_series,
-        best_bid_size_series=best_bid_size_series,
-        best_ask_size_series=best_ask_size_series,
-        trade_steps=np.array(all_trade_steps, dtype=int),
-        trade_prices=np.array(all_trade_prices, dtype=int),
-        trade_mids=np.array(all_trade_mids, dtype=float),
+        best_bid_series=queue_agent.best_bid_series,
+        best_ask_series=queue_agent.best_ask_series,
+        n_bids_series=queue_agent.n_bids_series,
+        n_asks_series=queue_agent.n_asks_series,
+        bid_volume_series=queue_agent.bid_volume_series,
+        ask_volume_series=queue_agent.ask_volume_series,
+        best_bid_size_series=queue_agent.best_bid_size_series,
+        best_ask_size_series=queue_agent.best_ask_size_series,
+        trade_steps=np.array(recorder.trade_steps if recorder is not None else [], dtype=int),
+        trade_prices=np.array(recorder.trade_prices if recorder is not None else [], dtype=int),
+        trade_mids=np.array(recorder.trade_mids if recorder is not None else [], dtype=float),
         shock_unfilled=shock_unfilled,
         true_value_series=true_value_series,
         news_steps=np.array(news_steps, dtype=int),
@@ -724,7 +666,7 @@ def run_simulation(
         hidden_order_sizes=np.array(hidden.sizes if hidden is not None else [], dtype=np.int64),
         placement_counts=vars(placement_counts).copy() if placement_counts is not None else {},
         value_shifts=np.array([v.shift for v in value_traders]),
-        trend_series=trend_series,
+        trend_series=trend_agent.series_in_force() if trend_agent is not None else {},
     )
 
 

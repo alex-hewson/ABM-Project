@@ -8,11 +8,11 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from typing import Dict, Optional, Sequence
-
-import numpy as np
+from typing import Optional
 
 from abm.orderbook import OrderBook, Side, OrderResult
+# The trend is measured by the trend agent (D47); TrendReader is imported here so older code still finds it.
+from abm.measurement_agents import TrendReader  # noqa: F401
 
 
 @dataclass(frozen=True)
@@ -259,39 +259,12 @@ with v, a and j the first, second and third derivatives the trader can see.
 
 It then buys with probability 1/2 + 1/2 * tanh(predicted move / scale): about 50/50 when there is no
 trend, almost always a buy when the price is clearly heading up, almost always a sell when it is
-heading down. The scale is the typical size of that trader's own predictions (TypicalSize below), so
+heading down. The predicted move is published by the trend agent (abm/measurement_agents.py, D47).
+The scale is the typical size of that trader's own predictions (TypicalSize below), so
 each trader reacts to how unusual its signal is, not to its raw size: the higher derivatives are much
 noisier, and without this the order-2 and order-3 traders would almost always be all-in on noise
 (docs/decisions.md, D31). It uses market orders, because a trend follower wants to trade now, not wait.
 '''
-class TrendReader:
-    """Reads the recent trend for momentum traders of order 1, 2 and 3.
-
-    Fitting a polynomial of degree d through the last `window` prices by least squares and carrying
-    it `horizon` steps forward is the same as taking a fixed weighted sum of those prices. The weights
-    are worked out once here, so each step only needs one dot product per order."""
-
-    def __init__(self, window: int = 10, horizon: Optional[int] = None):
-        if window < 4:
-            raise ValueError("window must be at least 4 steps (a curve with three derivatives needs four points)")
-        self.window = window
-        self.horizon = window if horizon is None else horizon
-        if self.horizon < 1:
-            raise ValueError("horizon must be at least 1 step")
-        times = np.arange(-(window - 1), 1, dtype=float)       # oldest ... latest (= 0)
-        self.weights: Dict[int, np.ndarray] = {}
-        for order in (1, 2, 3):
-            powers = np.vander(times, order + 1, increasing=True)          # 1, t, t^2, ...
-            fit = np.linalg.pinv(powers)                                     # prices -> coefficients
-            ahead = self.horizon ** np.arange(1, order + 1, dtype=float)     # h, h^2, ... (the constant cancels)
-            self.weights[order] = ahead @ fit[1:]
-
-    def predicted_move(self, prices: Sequence[float], order: int) -> float:
-        """Predicted change of the price `horizon` steps ahead, from the last `window` prices (oldest
-        first), for a trader that sees `order` derivatives."""
-        return float(np.dot(self.weights[order], prices))
-
-
 class TypicalSize:
     """The typical size of a signal so far: the square root of the average of its squares, with
     the first `memory` values counting equally and each newer value then counting 1/memory (an

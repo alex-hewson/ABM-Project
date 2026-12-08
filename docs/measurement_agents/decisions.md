@@ -9,7 +9,7 @@ own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` 
 
 ---
 
-**D47. Measurement agents: every measure is an agent of its own. [Assumed]**
+**D47. Measurement agents: every measure is an agent of its own. [Assumed, Checked]**
 - **Why.** At the supervisor meeting of 26 November 2026 it was asked that any measure in the model
   be an agent of its own: for example, one agent that only measures volatility, and a queue agent
   that knows the queue at each price level. The interactions are then easier to see: which agent
@@ -76,3 +76,27 @@ own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` 
   a run from what the agents recorded.
 - **Checks.** Whole runs before and after the reorganisation must be identical for the paper's model,
   Eq. 4, the volatility providers, order splitting, placement, value traders and momentum traders.
+- **Implementation** (`abm/measurement_agents.py`; `tests/test_measurement_agents.py`):
+  - `QueueAgent`, `MidPriceAgent`, `VolatilityAgent`, `TrendAgent`, `EventRecorder` and
+    `EventSummariser`, each with an `observe(book, step)` called at the end of every step, in the
+    order above. The simulation loop builds them, calls them, and fills `SimulationResult` from them.
+  - The queue agent's level-by-level snapshot of the whole book (`keep_levels`) is off by default,
+    since no agent reads it yet and taking it every step is slow; the rest of what it publishes is
+    cheap and always available.
+  - The volatility agent is the measuring part of the old `VolatilityGauge`; the depth rule is now
+    `volatility_depth` in `abm/volatility_provider.py`. `VolatilitySettings` keeps all the settings:
+    measure, k, window, memory and long_memory are the agent's; form and coupling are the providers'.
+  - The trend agent publishes its moves at the end of a step, and the momentum traders use them in
+    the next step, as before. `TrendReader` moved into `abm/measurement_agents.py` (still importable
+    from `abm/agents.py`). The momentum traders' typical size of a signal stays with them, as part of
+    their decision.
+  - `run_simulation(trade_summary_block=...)` sets the event summariser's block (1 step by default).
+  - What stays in the simulation loop: the step-by-step state of the trading agents and of the outside
+    processes (q(t), λ(t), the true value, news, the Poisson trader and the shock), which are not
+    measurements of the book.
+- **Checked** (30 November 2026): every field of `SimulationResult` is identical before and after for 15
+  setups: the paper's model (both methods, with and without recording), Eq. 4, three volatility
+  provider setups (one with the per-agent method), order splitting with fixed-depth and with
+  volatility providers, placement (both rules), value traders with news, the Poisson trader and a
+  shock, momentum traders (with value traders, per-agent method), and mixed agent types. The
+  fingerprints recorded before the rewrite are kept in `tests/test_measurement_agents.py`.

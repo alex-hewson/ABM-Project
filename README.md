@@ -52,7 +52,7 @@ lines). The tail widths match the paper's Fig. 4b to within reading error: for e
 
 | Folder | Contents |
 |---|---|
-| `abm/` | The model: `orderbook.py` (matching engine), `agents.py` (liquidity providers / takers, agent types with different speeds and order sizes, value traders, which react to the price, and momentum traders, which follow the trend), `buy_probability.py` (how the takers' buy probability changes over time, Figs. 3 and 4), `simulation.py` (step loop, runs agents through orderbook) |
+| `abm/` | The model: `orderbook.py` (matching engine), `agents.py` (liquidity providers / takers, agent types with different speeds and order sizes, value traders, which react to the price, and momentum traders, which follow the trend), `buy_probability.py` (how the takers' buy probability changes over time, Figs. 3 and 4), `measurement_agents.py` (agents that only measure: the queues, the mid-price, volatility, the trend, and every trade; D47), `volatility_provider.py`, `order_splitting.py`, `placement.py` (later agents, see below), `simulation.py` (step loop, runs agents through orderbook) |
 | `analysis/` | Measurements on one simulation's output: `prices.py` (price series), `hurst.py` (Hurst exponent), `returns.py` (return distributions), `depth_profile.py` (depth profile + lognormal fit), `recovery.py` (how far a shock moves the book and how much is undone), `autocorr.py` (autocorrelation of price changes and of their size, i.e. volatility clustering) |
 | `experiments/` | Reproducing the paper's figures: `run.py` (runs many simulations and saves the results), `plot.py` (draws Fig. 2, 3 or 4 from saved results, or compares several results files); `checkpoint.py` and `provenance.py` are support code these two use, not called directly; `common.py` holds helpers shared by several experiment scripts, so that none imports another for them. `shock.py` is the shock test: one large market order, then the book is watched as it refills. `evidence/` holds the scripts that draw the figures for progress summaries and meetings from saved results (`python experiments/evidence/make_figure.py`, and so on); the figures go to `results/evidence/` |
 | `tests/` | One test file per file above |
@@ -82,7 +82,7 @@ experiments/plot.py       reads saved .pkl files, draws a figure
 ```
 
 Suggested reading order for the code: `abm/orderbook.py` first (what one order book does), then
-`abm/agents.py`, `abm/buy_probability.py` and `abm/simulation.py` (what runs on top of it), then whichever
+`abm/agents.py`, `abm/buy_probability.py`, `abm/measurement_agents.py` and `abm/simulation.py` (what runs on top of it), then whichever
 `analysis/*.py` file matches the quantity of interest. `experiments/` only
 orchestrates those pieces at scale — there is no separate model logic there.
 
