@@ -59,10 +59,12 @@ def recovered_fraction(response: np.ndarray, before: int, tail: int) -> float:
 
 def time_to_recover(response: np.ndarray, before: int, fraction: float = 0.5) -> Optional[int]:
     """Steps after the shock until `fraction` of its move has been undone for the first time
-    (fraction = 0.5 gives a half-life). None if that never happens inside the window."""
+    (fraction = 0.5 gives a half-life). None if that never happens inside the window. A move past
+    the old level, the other way, counts as undone (until 8 December 2026 the distance from the old
+    level was taken either way, so a jump straight past the old level was not counted)."""
     hit = impact(response, before)
     if hit == 0:
         return None
-    displaced = np.abs(response[before:] - pre_shock_level(response, before))
-    reached = np.nonzero(displaced <= (1.0 - fraction) * abs(hit))[0]
+    still_displaced = (response[before:] - pre_shock_level(response, before)) / hit   # 1 at the shock
+    reached = np.nonzero(still_displaced <= 1.0 - fraction)[0]
     return int(reached[0]) if len(reached) else None

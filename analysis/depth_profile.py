@@ -21,12 +21,19 @@ import numpy as np
 
 def profile_from_depth_sum(depth_sum: Dict[int, int], n_snapshots: int) -> Dict[int, float]:
     """depth_sum (as stored by run_simulation: keys are HALF-ticks from the midpoint, bids
-    negative) -> {tick offset: mean resting orders at that tick}, one entry per occupied tick."""
+    negative) -> {tick offset: mean resting orders at that tick}, one entry per occupied tick.
+
+    Tick n (and -n) holds the orders more than n - 1 and at most n ticks from the midpoint, the same
+    on both sides: half a tick and one tick go to 1, one and a half and two ticks to 2. (Until
+    8 December 2026 the keys were floor-divided, which put an ask half a tick away at 0, where
+    combine_sides drops it, and a bid half a tick away at -1, so the two sides were binned
+    differently.)"""
     if n_snapshots == 0:
         return {}
     total: Dict[int, float] = {}
     for half_ticks, n in depth_sum.items():
-        total[half_ticks // 2] = total.get(half_ticks // 2, 0) + n
+        tick = (abs(half_ticks) + 1) // 2 * (1 if half_ticks > 0 else -1)
+        total[tick] = total.get(tick, 0) + n
     return {tick: n / n_snapshots for tick, n in total.items()}
 
 

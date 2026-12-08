@@ -78,7 +78,7 @@ def mid_move_stats(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
     the share followed by a change the other way, and the share exactly undone by the next change
     (flicker: e.g. the best level empties and refills), with the median number of trades between a
     change and the next one, for all changes and for undone ones. Within segments only."""
-    n_trades = n_moves = half = reversed_ = undone = 0
+    n_trades = n_moves = half = reversed_ = undone = pairs = 0
     gaps_all, gaps_undone = [], []
     for seg in segments:
         m = np.asarray(seg["mid"], dtype=float)
@@ -90,6 +90,7 @@ def mid_move_stats(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
         n_moves += len(moves)
         half += int(np.sum(np.isclose(np.abs(moves), 0.5)))
         if len(moves) > 1:
+            pairs += len(moves) - 1             # consecutive changes within this segment
             back = np.sign(moves[1:]) == -np.sign(moves[:-1])
             exact = np.isclose(moves[1:], -moves[:-1])
             gaps = idx[1:] - idx[:-1]
@@ -97,12 +98,12 @@ def mid_move_stats(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
             undone += int(exact.sum())
             gaps_all.append(gaps)
             gaps_undone.append(gaps[exact])
-    pairs = max(n_moves - len(segments), 1)
     all_gaps = np.concatenate(gaps_all) if gaps_all else np.empty(0)
     undone_gaps = np.concatenate(gaps_undone) if gaps_undone else np.empty(0)
     return {"share_of_trades": n_moves / n_trades if n_trades else float("nan"),
             "half_tick": half / n_moves if n_moves else float("nan"),
-            "reversed": reversed_ / pairs, "undone": undone / pairs,
+            "reversed": reversed_ / pairs if pairs else float("nan"),
+            "undone": undone / pairs if pairs else float("nan"),
             "gap_median": float(np.median(all_gaps)) if len(all_gaps) else float("nan"),
             "gap_median_undone": float(np.median(undone_gaps)) if len(undone_gaps) else float("nan")}
 

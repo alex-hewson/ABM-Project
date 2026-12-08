@@ -5,3 +5,8 @@ logs/
 slurm-*.out
 # Market data (e.g. E-mini) must never be committed; keep it outside the project if possible
 data/
+# Report figures contain statistics derived from the E-mini data
+docs/report/figures/
+
+# Independent code review tests (8 December 2026), kept locally only
+audit-tests/

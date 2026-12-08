@@ -90,9 +90,13 @@ needs a per-agent loop for them.
 Seeds 0…n−1 per (N_A, run). Every results file records the git commit, branch and whether the
 working tree was clean. The fast method needs Python ≥ 3.12.
 
-**D10. A book with an empty side stops the run. [Assumed]**
-It is not patched over. For an instability study, a one-sided book is an event that should be seen.
-It has not happened in any run.
+**D10. A book with an empty side is recorded, not hidden. [Assumed]**
+For an instability study, a one-sided book is an event that should be seen. The run carries on: the
+mid-price of that step is recorded as missing, a market order that finds nothing to trade against
+counts as a match failure, and the paper's providers place their orders around the start price until
+both sides have orders again (the placing providers of D45 measure from one tick inside the other
+side's best price). The first wording of this decision said the run stops; the code never did, and
+the wording was corrected on 8 December 2026 after a review of the code.
 
 **D23. The baseline is git tag `baseline-v1`. [Checked]**
 It is the control model for Phase 2. With the new agents switched off, a run should give the same

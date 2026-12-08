@@ -24,17 +24,16 @@ def raises_value_error(fn, *args):
 
 
 def test_profile_from_depth_sum_matches_brute_force():
-    # Keys are HALF-ticks, binned to whole ticks by floor division (as run_simulation's callers
-    # do). Floor division rounds toward -inf, not toward zero, so e.g. -8//2 and -7//2 are both
-    # -4, while -6//2 is -3 -- checked explicitly here since it's easy to get backwards.
-    check("floor division sanity check (easy to get backwards for negatives)",
-          -8 // 2 == -7 // 2 == -4 and -6 // 2 == -3)
+    # Keys are HALF-ticks, binned to whole ticks the same way on both sides: tick n holds the orders
+    # more than n - 1 and at most n ticks from the midpoint (half-tick keys 2n - 1 and 2n).
     depth_sum = {-8: 3, -7: 1, -6: 2, 6: 4, 7: 5, 8: 6}
     profile = profile_from_depth_sum(depth_sum, n_snapshots=10)
     check("half-tick keys -8 and -7 merge into tick -4", profile[-4] == (3 + 1) / 10)
     check("tick -3 gets the -6 entry alone", profile[-3] == 2 / 10)
-    check("half-tick keys 6 and 7 merge into tick 3", profile[3] == (4 + 5) / 10)
-    check("tick 4 gets the 8 entry alone", profile[4] == 6 / 10)
+    check("half-tick keys 7 and 8 merge into tick 4, as on the bid side", profile[4] == (5 + 6) / 10)
+    check("tick 3 gets the 6 entry alone, as on the bid side", profile[3] == 4 / 10)
+    check("half a tick from the midpoint goes to tick 1 on both sides",
+          profile_from_depth_sum({-1: 2, 1: 2}, 1) == {-1: 2.0, 1: 2.0})
     check("n_snapshots=0 gives an empty profile, not a division error", profile_from_depth_sum(depth_sum, 0) == {})
 
 

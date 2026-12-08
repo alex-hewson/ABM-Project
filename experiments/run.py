@@ -222,7 +222,9 @@ def run_one(job):
     news_chance, news_jump, news_jump_spread = rest[3] if len(rest) > 3 else (0.0, 30.0, 10.0)
     poisson_chance, poisson_rate = rest[4] if len(rest) > 4 else (0.0, 0.03)
     n_value_traders = round(value_fraction * n_agents)
-    n_momentum_traders = round(momentum_fraction * n_agents)
+    # Rounded separately, two shares can come to one more than N_A (e.g. 30% + 70% of 125 rounds to
+    # 38 + 88); the momentum traders then give way.
+    n_momentum_traders = min(round(momentum_fraction * n_agents), n_agents - n_value_traders)
     flow = make_flow(flow_name)                 # fresh for this run
     q_rms = flow.stationary_rms if depth_coupling > 0 else None      # Eq. 4's sqrt(<(q - 1/2)^2>)
     record_depth = n_agents == DEPTH_AGENTS

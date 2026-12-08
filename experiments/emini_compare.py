@@ -8,8 +8,8 @@ compared on the mid-price; the trade price is shown only for the bid-ask bounce.
 
 The data statistics come from `python -m experiments.emini stats PATH` (results/emini/emini_stats.pkl).
 
-Model markets (N_A = 500, each run one segment; per trade, the mid-price, spread and sizes at the best
-prices are those at the end of the step before the trade's step, so trades in step 0 are left out):
+Model markets (N_A = 500, each run one segment; per trade, the mid-price is the one just before the
+trade (D43), and the spread and sizes at the best prices are those at the end of the step before):
 
     baseline    the paper's agents (Fig. 2)
     fig4        mean-reverting order flow with volatility-coupled entry depth, C = 10 (Fig. 4)

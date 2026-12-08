@@ -31,7 +31,7 @@ def return_counts(prices: Sequence[float], tau: int, bin_edges: Sequence[float],
 
 
 def counts_to_density(counts: np.ndarray, bin_edges: Sequence[float]) -> np.ndarray:
-    """Normalise histogram counts to a probability density (integrates to the
-    fraction of increments that fell inside the bins)."""
+    """Normalise histogram counts to a probability density over the bins: it integrates to 1, as
+    increments outside the bins are not counted at all."""
     edges = np.asarray(bin_edges, dtype=float)
     return counts / (counts.sum() * np.diff(edges))

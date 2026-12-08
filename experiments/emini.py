@@ -71,6 +71,7 @@ class Summary:
         self.typed_rows = Counter()
         self.first, self.last = None, None
         self.out_of_order = 0
+        self.last_time = None                # the last valid timestamp of the chunk before
         self.days = Counter()
         self.hours = Counter()
         self.prices = set()
@@ -97,6 +98,9 @@ class Summary:
             self.first = valid.min() if self.first is None else min(self.first, valid.min())
             self.last = valid.max() if self.last is None else max(self.last, valid.max())
             self.out_of_order += int((valid.diff().dt.total_seconds() < 0).sum())
+            if self.last_time is not None and valid.iloc[0] < self.last_time:
+                self.out_of_order += 1           # where this chunk meets the one before
+            self.last_time = valid.iloc[-1]
             self.days.update(valid.dt.strftime("%Y-%m-%d"))
             self.hours.update(valid.dt.hour)
 
