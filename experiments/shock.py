@@ -75,7 +75,7 @@ from abm.simulation import run_simulation, Shock
 from analysis.recovery import window, mean_response, pre_shock_level, impact, recovered_fraction, time_to_recover
 from experiments.provenance import git_info, describe
 from experiments.run import PARAMS
-from experiments.common import N_AGENTS, parse_mix, describe_mix   # N_AGENTS: the default N_A
+from experiments.common import N_AGENTS, parse_mix, describe_mix, plain_mix   # N_AGENTS: the default N_A
 
 BEFORE = 200          # steps shown (and averaged for the "before" level) ahead of the shock
 TAIL = 200            # the "end" level is the mean of this many final steps
@@ -243,7 +243,7 @@ def main(argv=None):
     config = dict(sizes=sizes, n_runs=args.n_runs, warmup=args.warmup, after=args.after, buy=args.buy,
                   n_agents=N_AGENTS, params=PARAMS, git=git_info(),
                   providers=describe_mix(provider_mix), takers=describe_mix(taker_mix, n_takers),
-                  provider_mix=provider_mix, taker_mix=taker_mix,
+                  provider_mix=plain_mix(provider_mix), taker_mix=plain_mix(taker_mix),
                   n_value_traders=args.value_traders, true_value_step=args.true_value_step,
                   value_spread=args.value_spread,
                   value_traders=f"{args.value_traders} value traders (true value step {args.true_value_step:g}, "

@@ -12,6 +12,7 @@ from pathlib import Path
 from abm.agents.order_splitting import SplittingSettings
 from experiments import volatility_splitting_sweep as sweep
 from experiments import volatility_sweep as first
+from experiments.trial import provider_run
 
 
 def check(label, condition):
@@ -41,11 +42,11 @@ def test_grid():
 
 def test_simulate_with_splitting():
     kw = dict(seed=0, n_steps=1500, skip=500)
-    plain_seg, plain = first.simulate(first.GRID[84], lambda_0=10, **kw)
-    again_seg, again = first.simulate(first.GRID[84], lambda_0=10, splitting=None, **kw)
+    plain_seg, plain = provider_run(first.GRID[84], lambda_0=10, **kw)
+    again_seg, again = provider_run(first.GRID[84], lambda_0=10, splitting=None, **kw)
     check("without splitting a run is as before",
           plain == again and (plain_seg["mid"] == again_seg["mid"]).all())
-    seg, depth = first.simulate(first.GRID[84], lambda_0=10, splitting=sweep.SPLITTING, **kw)
+    seg, depth = provider_run(first.GRID[84], lambda_0=10, splitting=sweep.SPLITTING, **kw)
     check("with splitting the run differs", len(seg["mid"]) != len(plain_seg["mid"])
           or not (seg["mid"] == plain_seg["mid"]).all())
     check(f"the volatility providers still set the depth ({depth['lambda_mean']:.1f}, outward only so at least 10)",
@@ -53,7 +54,7 @@ def test_simulate_with_splitting():
     check(f"about 12.5 trades per step ({depth['trades_per_step']:.1f})", 10 < depth["trades_per_step"] < 15)
     check("the share of steps at the depth floor is reported", 0 <= depth["lambda_at_floor"] <= 1)
     check("the Fig. 4 control cannot be combined with splitting (it needs q(t))",
-          raises_value_error(lambda: first.simulate("fig4", lambda_0=10, splitting=sweep.SPLITTING, **kw)))
+          raises_value_error(lambda: provider_run("fig4", lambda_0=10, splitting=sweep.SPLITTING, **kw)))
 
 
 def test_run_and_collect():

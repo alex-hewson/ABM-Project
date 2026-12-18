@@ -31,16 +31,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from abm.simulation import run_simulation
 from analysis.stylised import AUTOCORR, KURTOSIS_LAGS, LAGS, PRICE, TAIL_LEVELS, stylised_facts, summary_rows
-from experiments import run as runner
 from experiments.common import trade_segment
 from experiments.provenance import describe, git_info
+from experiments.trial import N_AGENTS, run_market
 
-N_AGENTS = 500
 MARKETS = {
     "baseline": dict(label="model: paper's agents (Fig. 2)"),
-    "fig4": dict(label="model: Fig. 4 (volatility-coupled depth)", flow="mean-reverting", depth_coupling=10.0),
+    "fig4": dict(label="model: Fig. 4 (volatility-coupled depth)", flow="mean-reverting", providers="fig4"),
     "v20_m10": dict(label="model: 20% value, 10% momentum", value=0.2, momentum=0.1),
     "v20_m30": dict(label="model: 20% value, 30% momentum", value=0.2, momentum=0.3),
 }
@@ -52,14 +50,9 @@ def run_one(task):
     """One model run, as one segment of per-trade arrays."""
     name, seed, n_steps = task
     market = MARKETS[name]
-    flow = runner.make_flow(market.get("flow", "symmetric"))
-    coupling = market.get("depth_coupling", 0.0)
-    r = run_simulation(n_agents=N_AGENTS, n_steps=n_steps, seed=seed, keep_trades=False,
-                       record_sides=True, record_trades=True, taker_flow=flow, depth_coupling=coupling,
-                       q_rms=flow.stationary_rms if coupling > 0 else None,
-                       n_value_traders=round(market.get("value", 0.0) * N_AGENTS),
-                       n_momentum_traders=round(market.get("momentum", 0.0) * N_AGENTS), momentum_orders=(1,),
-                       **runner.PARAMS)
+    r = run_market(seed, n_steps, providers=market.get("providers", "fixed_depth"), flow=market.get("flow"),
+                   n_value_traders=round(market.get("value", 0.0) * N_AGENTS),
+                   n_momentum_traders=round(market.get("momentum", 0.0) * N_AGENTS), momentum_orders=(1,))
     return trade_segment(r)
 
 

@@ -24,12 +24,7 @@ function against lag (hurst.png, response.png).
 
 from __future__ import annotations
 
-import argparse
-import csv
 import itertools
-import pickle
-import time
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import matplotlib
@@ -37,24 +32,20 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from abm.agents.order_splitting import SplittingSettings
 from abm.agents.placement import PlacementSettings
-from abm.simulation import run_simulation
-from analysis.stylised import KURTOSIS_LAGS, LAGS, PRICE, SIGN_LAGS, stylised_facts
-from experiments import run as runner
-from experiments import volatility_sweep as first
+from analysis.stylised import KURTOSIS_LAGS, LAGS, PRICE, SIGN_LAGS
 from experiments.common import trade_segment
-from experiments.provenance import describe, git_info
+from experiments.run import RESULTS_DIR
+from experiments.trial import (EMINI, N_AGENTS, REPORT_LAGS, SPLITTING_D42, at, check, check_line, check_marks,
+                               code_version, load_emini, load_jobs, nearest, parse_trial_args, run_job, run_market,
+                               trial_parser, write_csv)
 
-N_AGENTS = 500
 PROVIDERS = [("preis", 7), ("preis", 100), ("bmp", "redraw"), ("bmp", "allow")] + \
             [("student", scale, crossing) for scale in (5, 11, 20) for crossing in ("redraw", "allow")]
 TAKERS = ("split", "random")
 GRID = list(itertools.product(TAKERS, PROVIDERS))
-OUT_DIR = runner.RESULTS_DIR / "placement_sweep"
-EMINI = first.EMINI
-SPLITTING = SplittingSettings(share=0.85, n_hidden=1, alpha=1.6)
-REPORT_LAGS = (1, 10, 100, 1000, 10000)
+OUT_DIR = RESULTS_DIR / "placement_sweep"
+SPLITTING = SPLITTING_D42              # alpha 1.6, N 1, f 0.85, q(t) off for the other takers (D42)
 
 
 def provider_name(p) -> str:
@@ -71,53 +62,42 @@ def name_of(index: int) -> str:
 
 
 def provider_kwargs(p) -> dict:
+    """run_market arguments for a provider setup."""
     if p[0] == "preis":
-        return {"lambda_": p[1]}
+        return {"lambda_0": p[1]}
     if p[0] == "bmp":
-        return {"placement": PlacementSettings(rule="bmp", crossing=p[1])}
-    return {"placement": PlacementSettings(rule="student", crossing=p[2], scale=p[1])}
+        return {"providers": PlacementSettings(rule="bmp", crossing=p[1])}
+    return {"providers": PlacementSettings(rule="student", crossing=p[2], scale=p[1])}
 
 
 def run_one(task):
     """One run of one combination: its trade-time segment, and how the providers placed orders."""
     index, seed, n_steps, skip = task
     takers, p = GRID[index]
-    taker_kwargs = {"splitting": SPLITTING} if takers == "split" else {"taker_flow": runner.make_flow("mean-reverting")}
-    r = run_simulation(n_agents=N_AGENTS, n_steps=n_steps, seed=seed, keep_trades=False, record_sides=True,
-                       record_trades=True, **taker_kwargs, **{**runner.PARAMS, **provider_kwargs(p)})
+    taker_kwargs = {"flow": None, "splitting": SPLITTING} if takers == "split" else {"flow": "mean-reverting"}
+    r = run_market(seed, n_steps, **taker_kwargs, **provider_kwargs(p))
     return trade_segment(r, skip), {**{k: int(v) for k, v in r.placement_counts.items()},
                                     "trades_per_step": len(r.trade_prices) / n_steps,
                                     "mid_gaps": int(sum(m is None for m in r.mid_price_series)),
                                     "match_failures": int(r.n_match_failures)}
 
 
+def combine_extra(extras) -> dict:
+    extra = {key: float(np.sum([e[key] for e in extras])) for key in extras[0] if key != "trades_per_step"}
+    extra["trades_per_step"] = float(np.mean([e["trades_per_step"] for e in extras]))
+    return {"extra": extra}
+
+
 def run_index(index: int, workers: int, n_runs: int, n_steps: int, skip: int, out_dir: Path) -> None:
-    out = out_dir / f"{name_of(index)}.pkl"
-    if out.exists():
-        print(f"{out.name} already done")
-        return
-    out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"job {index}: {name_of(index)}", flush=True)
-    start = time.perf_counter()
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(run_one, [(index, seed, n_steps, skip) for seed in range(n_runs)]))
-    facts = stylised_facts([seg for seg, _ in results])
-    extra = {key: float(np.sum([e[key] for _, e in results])) for key in results[0][1] if key != "trades_per_step"}
-    extra["trades_per_step"] = float(np.mean([e["trades_per_step"] for _, e in results]))
     takers, p = GRID[index]
-    data = {"index": index, "name": name_of(index), "takers": takers, "provider": provider_name(p), "facts": facts,
-            "extra": extra, "check": first.check(facts), "n_runs": n_runs, "n_steps": n_steps, "skip": skip,
-            "git": git_info()}
-    with open(out, "wb") as fh:
-        pickle.dump(data, fh)
-    c = data["check"]
-    print(f"{facts['n_trades']:,} trades, {time.perf_counter() - start:.0f}s; spread {facts['spread']['mean']:.2f}; "
-          f"mid moves on {facts['mid_moves']['share_of_trades']:.2%} of trades; "
-          f"(a) {c['a_fat_tails_fading']}, (b) {c['b_random_walk']}, (c) {c['c_bounce_only']}")
-
-
-def at(values, lags, lag) -> float:
-    return float(values[list(lags).index(lag)])
+    done = run_job(out_dir / f"{name_of(index)}.pkl", index, run_one, workers, n_runs, n_steps, skip,
+                   {"name": name_of(index), "takers": takers, "provider": provider_name(p)}, combine_extra)
+    if done is None:
+        return
+    data, seconds = done
+    facts = data["facts"]
+    print(f"{facts['n_trades']:,} trades, {seconds:.0f}s; spread {facts['spread']['mean']:.2f}; "
+          f"mid moves on {facts['mid_moves']['share_of_trades']:.2%} of trades; {check_line(data)}")
 
 
 def row_of(data: dict) -> dict:
@@ -125,7 +105,7 @@ def row_of(data: dict) -> dict:
     t, g, r, mm = f[PRICE], f["signs"], f["response"]["per_trade"], f["mid_moves"]
     row = {k: data[k] for k in ("index", "name", "takers", "provider")}
     row.update({f"kurtosis_{lag}": t["kurtosis"][lag] for lag in KURTOSIS_LAGS})
-    row.update({"H_10": t["hurst"][first.nearest(10)], "H_1000": t["hurst"][first.nearest(1000)],
+    row.update({"H_10": t["hurst"][nearest(10)], "H_1000": t["hurst"][nearest(1000)],
                 "ac1": t["autocorr"][1]["signed"][0], "ac100_lag1": t["autocorr"][100]["signed"][0],
                 "sign_1": at(g["autocorr"], SIGN_LAGS, 1), "sign_100": at(g["autocorr"], SIGN_LAGS, 100),
                 "sign_gamma": g["gamma"]})
@@ -137,38 +117,27 @@ def row_of(data: dict) -> dict:
     row.update({"trades_per_step": ex["trades_per_step"],
                 "crossed_share": ex["crossed"] / ex["placed"] if ex.get("placed") else float("nan"),
                 "mid_gaps": ex["mid_gaps"], "match_failures": ex["match_failures"]})
-    row.update(first.check(f))
+    row.update(check(f))
     return row
 
 
 def collect(out_dir: Path, emini: Path) -> list:
-    datas = []
-    for index in range(len(GRID)):
-        path = out_dir / f"{name_of(index)}.pkl"
-        if path.exists():
-            with open(path, "rb") as fh:
-                datas.append(pickle.load(fh))
-    print(f"{len(datas)} of {len(GRID)} jobs finished")
+    datas = load_jobs(out_dir, [name_of(i) for i in range(len(GRID))])
     if not datas:
         raise SystemExit(f"No finished jobs in {out_dir}.")
+    version = code_version(datas)
     rows = [row_of(d) for d in datas]
-    with open(out_dir / "summary.csv", "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    write_csv(rows, out_dir / "summary.csv")
 
-    e = None
-    if emini.exists():
-        with open(emini, "rb") as fh:
-            e = pickle.load(fh)
+    e = load_emini(emini)
     header = (f"  {'providers':20} | {'k(100)':>6} {'k(1e3)':>6} {'H(10)':>5} {'H(1e3)':>6} {'ac100':>6} | {'s(1)':>5} | "
               f"{'R(1)':>6} {'R(100)':>6} {'R(1e4)':>6} | {'moves':>6} {'half':>5} {'undone':>6} | {'spread':>6} {'1tick':>5} "
               f"{'queue':>5} {'cross':>5} {'tr/st':>5} | a b c")
     if e is not None and "mid_moves" in e:
         t, mm, r = e[PRICE], e["mid_moves"], e["response"]["per_order"]
         print(f"\nE-mini (response and signs per order):\n{header}")
-        print(f"  {'E-mini':20} | {t['kurtosis'][100]:6.2f} {t['kurtosis'][1000]:6.2f} {t['hurst'][first.nearest(10)]:5.2f} "
-              f"{t['hurst'][first.nearest(1000)]:6.2f} {t['autocorr'][100]['signed'][0]:+6.2f} | "
+        print(f"  {'E-mini':20} | {t['kurtosis'][100]:6.2f} {t['kurtosis'][1000]:6.2f} {t['hurst'][nearest(10)]:5.2f} "
+              f"{t['hurst'][nearest(1000)]:6.2f} {t['autocorr'][100]['signed'][0]:+6.2f} | "
               f"{at(e['signs']['orders']['autocorr'], SIGN_LAGS, 1):5.2f} | {at(r, SIGN_LAGS, 1):6.3f} "
               f"{at(r, SIGN_LAGS, 100):6.3f} {at(r, SIGN_LAGS, 10000):6.3f} | {mm['share_of_trades']:6.2%} "
               f"{mm['half_tick']:5.0%} {mm['undone']:6.0%} | {e['spread']['mean']:6.2f} {e['spread']['shares'][1]:5.0%} "
@@ -182,8 +151,7 @@ def collect(out_dir: Path, emini: Path) -> list:
             print(f"  {r['provider']:20} | {r['kurtosis_100']:6.2f} {r['kurtosis_1000']:6.2f} {r['H_10']:5.2f} {r['H_1000']:6.2f} "
                   f"{r['ac100_lag1']:+6.2f} | {r['sign_1']:5.2f} | {r['R_1']:6.3f} {r['R_100']:6.3f} {r['R_10000']:6.3f} | "
                   f"{r['mid_moves']:6.2%} {r['half_tick']:5.0%} {r['undone']:6.0%} | {r['spread']:6.2f} {r['spread_1_tick']:5.0%} "
-                  f"{r['best_size_median']:5g} {r['crossed_share']:5.0%} {r['trades_per_step']:5.1f} | "
-                  + " ".join("y" if r[key] else "-" for key in ("a_fat_tails_fading", "b_random_walk", "c_bounce_only")))
+                  f"{r['best_size_median']:5g} {r['crossed_share']:5.0%} {r['trades_per_step']:5.1f} | " + check_marks(r))
     passes = [r["name"] for r in rows if r["passes"]]
     print(f"\npass all three D38 tests: {', '.join(passes) if passes else 'none'}")
 
@@ -222,7 +190,7 @@ def collect(out_dir: Path, emini: Path) -> list:
                 ax.legend(fontsize=7, frameon=False)
         label = "Hurst exponent" if what == "hurst" else "response function (solid: crossing drawn again; dashed: allowed)"
         fig.suptitle(f"Placement trial: {label} (N$_A$ = {N_AGENTS}, trade time)", fontsize=11)
-        fig.text(0.995, 0.005, "code version: " + describe(datas[0]["git"]), ha="right", va="bottom", fontsize=7, color="gray")
+        fig.text(0.995, 0.005, "code version: " + version, ha="right", va="bottom", fontsize=7, color="gray")
         fig.tight_layout()
         fig.savefig(out_dir / filename, dpi=115)
         plt.close(fig)
@@ -231,28 +199,12 @@ def collect(out_dir: Path, emini: Path) -> list:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", help="show the jobs and their numbers")
-    run_cmd = commands.add_parser("run", help="run one job")
-    run_cmd.add_argument("--index", type=int, required=True, help=f"0 to {len(GRID) - 1}")
-    run_cmd.add_argument("--workers", type=int, required=True, help="processes to use: the CPUs the job was given")
-    run_cmd.add_argument("--n-runs", type=int, default=4, help="runs per job (default 4)")
-    run_cmd.add_argument("--n-steps", type=int, default=120_000, help="steps per run (default 120,000)")
-    run_cmd.add_argument("--skip", type=int, default=20_000, help="steps left out at the start of each run (default 20,000)")
-    collect_cmd = commands.add_parser("collect", help="summary tables and figures")
-    collect_cmd.add_argument("--emini", type=Path, default=EMINI, help="E-mini statistics to compare with, if present")
-    for sub in (run_cmd, collect_cmd):
-        sub.add_argument("--out-dir", type=Path, default=OUT_DIR)
-    args = parser.parse_args(argv)
+    parser, run_cmd, collect_cmd = trial_parser(__doc__, len(GRID))
+    args = parse_trial_args(parser, run_cmd, collect_cmd, len(GRID), OUT_DIR, argv)
     if args.command == "list":
         for index in range(len(GRID)):
             print(f"{index:3d}  {name_of(index)}")
     elif args.command == "run":
-        if not 0 <= args.index < len(GRID):
-            parser.error(f"--index must be 0 to {len(GRID) - 1}")
-        if args.skip >= args.n_steps:
-            parser.error("--skip must be smaller than --n-steps")
         run_index(args.index, args.workers, args.n_runs, args.n_steps, args.skip, args.out_dir)
     else:
         collect(args.out_dir, args.emini)

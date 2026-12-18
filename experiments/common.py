@@ -4,7 +4,7 @@ them. Statistics of trade-time segments are in analysis/stylised.py; these work 
 results or on command-line options.
 
     N_AGENTS, parse_mix, describe_mix    default N_A and agent mixes for the shock test and the
-                                         event studies (shock, news, pressure)
+    plain_mix                            event studies (shock, news, pressure)
     trade_segment                        one simulation run as a trade-time segment (D37)
 
 The statistics read from the result files of experiments/run.py (per step, Phase 1) are in
@@ -49,6 +49,14 @@ def describe_mix(mix, n_agents=N_AGENTS):
         every = "every step" if agent_type.interval == 1 else f"every {agent_type.interval} steps"
         parts.append(f"{count} x {units} {every}")
     return ", ".join(parts)
+
+
+def plain_mix(mix):
+    """A mix as plain data for a results file: [{"interval": 4, "size": 4, "count": 150}, ...], or None.
+    Saving the AgentType objects themselves would tie the file to where that class is defined."""
+    if mix is None:
+        return None
+    return [{"interval": t.interval, "size": t.size, "count": count} for t, count in mix.items()]
 
 
 def trade_segment(r, skip_steps: int = 1) -> dict:

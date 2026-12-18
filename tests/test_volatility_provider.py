@@ -17,6 +17,7 @@ from abm.simulation import run_simulation
 from abm.measurement_agents import FadingMean, VolatilityAgent
 from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
 from experiments import volatility_sweep as sweep
+from experiments.trial import provider_run
 from experiments.run import PARAMS
 from tests.test_simulation import run_fingerprint
 
@@ -169,9 +170,9 @@ def test_lambda_sweep():
     check("the controls come first", all(lam.GRID[i][0] == 1 for i in range(6)) and lam.name_of(0) == "lam30_control_fixed_depth")
     check("the setups are the agreed four", lam.SETUPS[1:] == (105, 21, 35, 84))
     check("every job has its own name", len({lam.name_of(i) for i in range(30)}) == 30)
-    seg, depth = sweep.simulate(sweep.GRID[105], seed=0, n_steps=1500, skip=500, lambda_0=10)
+    seg, depth = provider_run(sweep.GRID[105], seed=0, n_steps=1500, skip=500, lambda_0=10)
     check("lambda_0 reaches the volatility providers: their depth is about 10, not 100", 1 <= depth["lambda_mean"] < 30)
-    seg, depth = sweep.simulate("fixed_depth", seed=0, n_steps=1500, skip=500, lambda_0=10)
+    seg, depth = provider_run("fixed_depth", seed=0, n_steps=1500, skip=500, lambda_0=10)
     check("and the fixed-depth control", depth["lambda_mean"] == 10)
     with tempfile.TemporaryDirectory() as tmp:
         tiny = ["--n-runs", "1", "--n-steps", "3000", "--skip", "500", "--workers", "1", "--out-dir", tmp]

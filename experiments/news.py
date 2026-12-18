@@ -52,7 +52,7 @@ from analysis.events import clean_events, signed_window
 from analysis.recovery import mean_response
 from experiments.provenance import git_info, describe
 from experiments.run import PARAMS
-from experiments.common import N_AGENTS, parse_mix, describe_mix
+from experiments.common import N_AGENTS, parse_mix, describe_mix, plain_mix
 
 BEFORE = 200          # steps shown (and averaged for the "before" level) ahead of each jump
 TAIL = 200            # the "end" level is the mean of this many final steps
@@ -191,7 +191,7 @@ def run(args, parser):
     config = dict(n_runs=args.n_runs, n_steps=args.n_steps, warmup=args.warmup, after=args.after,
                   n_agents=N_AGENTS, params=PARAMS, git=git_info(),
                   providers=describe_mix(provider_mix), takers=describe_mix(taker_mix, n_takers),
-                  provider_mix=provider_mix, taker_mix=taker_mix,
+                  provider_mix=plain_mix(provider_mix), taker_mix=plain_mix(taker_mix),
                   n_value_traders=args.value_traders, true_value_step=args.true_value_step,
                   value_spread=args.value_spread,
                   news_chance=args.news_chance, news_jump=args.news_jump, news_jump_spread=args.news_jump_spread,
