@@ -13,29 +13,31 @@ Expected columns:
     Bid Price, Bid Size, Ask Price, Ask Size        filled on Quote rows: the best price on each side
 
     python -m experiments.emini inspect PATH_TO_CSV
-    python -m experiments.emini stats PATH_TO_CSV
+    python -m experiments.emini stats PATH_TO_CSV [--ric ESc1]
 
 `stats` computes the statistics of analysis/stylised.py in trade time, the same ones as for the model
 (experiments/emini_compare.py), from regular trading hours (13:30-20:15 UTC) on the days given
 (default 5 and 7 May 2010, leaving out the flash crash of 6 May). Each day is one segment. For every
 trade the mid-price, spread and sizes at the best prices are those of the last quote before it.
 Prices are converted to ticks of 0.25. Only the statistics are saved (results/emini/emini_stats.pkl).
+The file must hold one contract only, or --ric must name the one to use: quotes of one contract are
+never attached to trades of another.
 
-`inspect` reads the whole file in chunks and prints, without showing any row: the contracts and row
-types present, the date range and timestamp format, how often each field is empty, the tick size,
-trade sizes, how often several trades share a timestamp (one large order sweeping several prices),
-spreads and the depth at the best prices, and how the rows spread over the hours of the day. Its
-output is meant to settle how the data is to be compared with the model (docs/project_plan.md).
+`inspect` (experiments/emini_inspect.py) reads the whole file and prints only summaries; its output
+settled how the data is compared with the model (docs/decisions.md, D37).
+
+The file is read in two stages, which other measurements of the data can reuse:
+    read_chunks       the file in chunks of CHUNK rows, number columns converted
+    quotes_in_force   for every row, the last quote of its contract at or before it
 """
 
 from __future__ import annotations
 
 import argparse
 import pickle
-import re
 import time
-from collections import Counter
 from pathlib import Path
+from typing import Dict, Iterator, Optional
 
 import numpy as np
 import pandas as pd
@@ -48,205 +50,68 @@ SESSION = ("13:30", "20:15")                 # regular trading hours in UTC (08:
 STATS_OUT = Path("results/emini/emini_stats.pkl")
 COLUMNS = ["#RIC", "Domain", "Date-Time", "Type", "Price", "Volume", "Bid Price", "Bid Size", "Ask Price", "Ask Size"]
 NUMERIC = ["Price", "Volume", "Bid Price", "Bid Size", "Ask Price", "Ask Size"]
+QUOTE_FIELDS = ["Bid Price", "Bid Size", "Ask Price", "Ask Size"]
+QUOTE_TIME = "Quote Time"                    # added by quotes_in_force: the Date-Time of the quote row
 CHUNK = 1_000_000
+NO_RIC = "(empty)"                           # contract name given to rows with an empty #RIC
 
 
-def timestamp_pattern(text: str) -> str:
-    """The shape of a timestamp with every digit replaced, e.g. '2026-09-01T13:30:00.123Z' ->
-    'dddd-dd-ddTdd:dd:dd.dddZ', so the format can be reported without the values."""
-    return re.sub(r"\d", "d", text)
-
-
-class Summary:
-    """Running totals over the chunks of the file."""
-
-    def __init__(self):
-        self.rows = 0
-        self.by_ric = Counter()
-        self.by_type = Counter()
-        self.by_ric_type = Counter()
-        self.domains = Counter()
-        self.patterns = Counter()
-        self.empty = {kind: Counter() for kind in ("Trade", "Quote")}
-        self.typed_rows = Counter()
-        self.first, self.last = None, None
-        self.out_of_order = 0
-        self.last_time = None                # the last valid timestamp of the chunk before
-        self.days = Counter()
-        self.hours = Counter()
-        self.prices = set()
-        self.volumes = []
-        self.same_time_trades = 0
-        self.trade_steps = Counter()
-        self.spreads = Counter()
-        self.crossed = 0
-        self.bid_sizes, self.ask_sizes = [], []
-        self.last_trade = {}        # per contract: (timestamp text, price) of the last trade seen
-
-    def add(self, chunk: pd.DataFrame) -> None:
-        self.rows += len(chunk)
-        self.by_ric.update(chunk["#RIC"].fillna("(empty)"))
-        self.by_type.update(chunk["Type"].fillna("(empty)"))
-        self.by_ric_type.update(zip(chunk["#RIC"].fillna("(empty)"), chunk["Type"].fillna("(empty)")))
-        self.domains.update(chunk["Domain"].fillna("(empty)"))
-        stamps = chunk["Date-Time"].dropna().astype(str)
-        self.patterns.update(timestamp_pattern(s) for s in stamps.iloc[:: max(1, len(stamps) // 1000)])
-
-        times = pd.to_datetime(chunk["Date-Time"], format="ISO8601", utc=True, errors="coerce")
-        valid = times.dropna()
-        if len(valid):
-            self.first = valid.min() if self.first is None else min(self.first, valid.min())
-            self.last = valid.max() if self.last is None else max(self.last, valid.max())
-            self.out_of_order += int((valid.diff().dt.total_seconds() < 0).sum())
-            if self.last_time is not None and valid.iloc[0] < self.last_time:
-                self.out_of_order += 1           # where this chunk meets the one before
-            self.last_time = valid.iloc[-1]
-            self.days.update(valid.dt.strftime("%Y-%m-%d"))
-            self.hours.update(valid.dt.hour)
-
-        for kind in ("Trade", "Quote"):
-            rows = chunk[chunk["Type"] == kind]
-            self.typed_rows[kind] += len(rows)
-            for column in NUMERIC:
-                self.empty[kind][column] += int(rows[column].isna().sum())
-
-        trades = chunk[chunk["Type"] == "Trade"].dropna(subset=["Price"])
-        self.prices.update(np.round(trades["Price"].to_numpy(), 6))
-        self.volumes.append(trades["Volume"].dropna().to_numpy())
-        for ric, group in trades.groupby("#RIC", sort=False):
-            stamp, price = group["Date-Time"].astype(str).to_numpy(), group["Price"].to_numpy()
-            previous = self.last_trade.get(ric)
-            if previous is not None:
-                stamp, price = np.concatenate([[previous[0]], stamp]), np.concatenate([[previous[1]], price])
-            self.same_time_trades += int((stamp[1:] == stamp[:-1]).sum())
-            self.trade_steps.update(np.round(np.abs(np.diff(price)), 6))
-            self.last_trade[ric] = (stamp[-1], price[-1])
-
-        quotes = chunk[chunk["Type"] == "Quote"].dropna(subset=["Bid Price", "Ask Price"])
-        self.prices.update(np.round(quotes["Bid Price"].to_numpy(), 6))
-        self.prices.update(np.round(quotes["Ask Price"].to_numpy(), 6))
-        spread = np.round((quotes["Ask Price"] - quotes["Bid Price"]).to_numpy(), 6)
-        self.spreads.update(spread)
-        self.crossed += int((spread <= 0).sum())
-        self.bid_sizes.append(quotes["Bid Size"].dropna().to_numpy())
-        self.ask_sizes.append(quotes["Ask Size"].dropna().to_numpy())
-
-    def tick(self) -> float:
-        """The smallest gap between two prices that occur: the tick size."""
-        prices = np.sort(np.fromiter(self.prices, float))
-        gaps = np.round(np.diff(prices), 6)
-        gaps = gaps[gaps > 0]
-        return float(gaps.min()) if len(gaps) else float("nan")
-
-
-def share(part: int, whole: int) -> str:
-    return f"{part / whole:.1%}" if whole else "-"
-
-
-def quantiles(values: np.ndarray, label: str) -> str:
-    if len(values) == 0:
-        return f"{label}: none"
-    q = np.percentile(values, [50, 90, 99])
-    return (f"{label}: median {q[0]:g}, 90% below {q[1]:g}, 99% below {q[2]:g}, largest {values.max():g}, "
-            f"mean {values.mean():.2f}")
-
-
-def report(s: Summary, seconds: float) -> None:
-    print(f"\n{s.rows:,} rows read in {seconds:.0f}s\n")
-    print("Contracts (#RIC) and row types:")
-    for ric, n in s.by_ric.most_common():
-        types = ", ".join(f"{kind} {s.by_ric_type[(ric, kind)]:,}" for kind in s.by_type if s.by_ric_type[(ric, kind)])
-        print(f"  {ric:12} {n:>12,} rows ({share(n, s.rows)})   {types}")
-    print("Row types: " + ", ".join(f"{kind} {n:,} ({share(n, s.rows)})" for kind, n in s.by_type.most_common()))
-    print("Domain: " + ", ".join(f"{d} {n:,}" for d, n in s.domains.most_common()))
-
-    print("\nTimestamps:")
-    sampled = sum(s.patterns.values())
-    for pattern, n in s.patterns.most_common(3):
-        digits = len(re.match(r"d*", pattern.split(".", 1)[1]).group()) if "." in pattern else 0
-        print(f"  format {pattern}   ({digits} digits after the seconds; {share(n, sampled)} of rows sampled)")
-    if s.first is not None:
-        print(f"  from {s.first} to {s.last} (UTC), {len(s.days)} calendar days with data, "
-              f"median {int(np.median(list(s.days.values()))):,} rows per day")
-    print(f"  rows earlier than the row before: {s.out_of_order:,}")
-    print("  rows per hour of the day (UTC): " + ", ".join(f"{h:02d}h {share(s.hours[h], s.rows)}" for h in range(24)))
-
-    print("\nEmpty fields (share of the rows of that type):")
-    for kind in ("Trade", "Quote"):
-        n = s.typed_rows[kind]
-        print(f"  {kind:5} rows: " + ", ".join(f"{c} {share(s.empty[kind][c], n)}" for c in NUMERIC))
-
-    tick = s.tick()
-    print(f"\nTick size (smallest gap between prices that occur): {tick:g}")
-    volumes = np.concatenate(s.volumes) if s.volumes else np.empty(0)
-    print("Trades:")
-    print("  " + quantiles(volumes, "size (contracts)"))
-    print(f"  trades with the same timestamp as the trade before (same contract): {s.same_time_trades:,} "
-          f"({share(s.same_time_trades, len(volumes))})")
-    steps = sum(s.trade_steps.values())
-    if steps and np.isfinite(tick):
-        moves = Counter()
-        for gap, n in s.trade_steps.items():
-            moves[min(int(round(gap / tick)), 4)] += n
-        print("  price change from one trade to the next: " + ", ".join(
-            f"{'4+' if k == 4 else k} tick{'s' if k != 1 else ''} {share(moves[k], steps)}" for k in range(5)))
-    n_quotes = sum(s.spreads.values())
-    print("Quotes:")
-    if n_quotes and np.isfinite(tick):
-        ticks = Counter()
-        for gap, n in s.spreads.items():
-            ticks[min(max(int(round(gap / tick)), 0), 4)] += n
-        print("  spread: " + ", ".join(f"{'4+' if k == 4 else k} tick{'s' if k != 1 else ''} {share(ticks[k], n_quotes)}"
-                                       for k in range(5)))
-    print(f"  crossed or locked quotes (ask at or below bid): {s.crossed:,} ({share(s.crossed, n_quotes)})")
-    for name, sizes in (("bid", s.bid_sizes), ("ask", s.ask_sizes)):
-        print("  " + quantiles(np.concatenate(sizes) if sizes else np.empty(0), f"{name} size at the best price (contracts)"))
-    others = {k: n for k, n in s.by_type.items() if k not in ("Trade", "Quote")}
-    if others:
-        print("\nOther row types (ignored by later analysis unless decided otherwise): "
-              + ", ".join(f"{k} {n:,}" for k, n in others.items()))
-
-
-def inspect(path: Path, max_rows: int | None = None) -> Summary:
-    start = time.perf_counter()
-    summary = Summary()
+def read_chunks(path: Path, max_rows: Optional[int] = None) -> Iterator[pd.DataFrame]:
+    """The file in chunks of CHUNK rows (the first max_rows rows only, if given), with the number
+    columns converted (an unreadable value becomes NaN) and an empty #RIC replaced by NO_RIC."""
     reader = pd.read_csv(path, usecols=lambda c: c in COLUMNS, chunksize=CHUNK, nrows=max_rows,
                          dtype={"#RIC": "string", "Domain": "string", "Date-Time": "string", "Type": "string"})
-    for count, chunk in enumerate(reader, 1):
+    for chunk in reader:
         missing = [c for c in COLUMNS if c not in chunk.columns]
         if missing:
             raise SystemExit(f"Columns not found: {missing}. This script expects: {COLUMNS}")
         for column in NUMERIC:
             chunk[column] = pd.to_numeric(chunk[column], errors="coerce")
-        summary.add(chunk)
-        print(f"  {count * CHUNK:,} rows read..." if len(chunk) == CHUNK else "", end="\r" if len(chunk) == CHUNK else "",
-              flush=True)
-    report(summary, time.perf_counter() - start)
-    return summary
+        chunk["#RIC"] = chunk["#RIC"].fillna(NO_RIC)
+        yield chunk
 
 
-QUOTE_FIELDS = ["Bid Price", "Bid Size", "Ask Price", "Ask Size"]
+def quotes_in_force(chunk: pd.DataFrame, carried: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """For every row of the chunk, the quote in force: the last quote row of the same contract at or
+    before it, field by field (a quote row that fills only some fields changes only those), with that
+    quote row's Date-Time in QUOTE_TIME. A trade row's own quote fields are empty, so it gets the quote
+    before it. Rows before their contract's first quote get NaN.
+
+    carried holds, per contract, the quote in force at the end of the chunks read so far; it is updated
+    here, so the quote is carried from one chunk to the next."""
+    is_quote = chunk["Type"] == "Quote"
+    quotes = chunk[QUOTE_FIELDS].where(is_quote)
+    quotes[QUOTE_TIME] = chunk["Date-Time"].where(is_quote)
+    parts = []
+    for ric, rows in quotes.groupby(chunk["#RIC"], sort=False):
+        before = carried.get(ric, pd.DataFrame([[np.nan] * 4 + [pd.NA]], columns=QUOTE_FIELDS + [QUOTE_TIME]))
+        filled = pd.concat([before, rows]).ffill().iloc[1:]
+        filled.index = rows.index
+        if is_quote[rows.index].any():
+            carried[ric] = filled[is_quote[rows.index]].iloc[[-1]].reset_index(drop=True)
+        parts.append(filled)
+    return pd.concat(parts).loc[chunk.index]
 
 
-def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: int | None = None) -> list:
+def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: Optional[int] = None,
+                   ric: Optional[str] = None) -> list:
     """One segment per day (analysis/stylised.py): every trade in the session, with the last quote
-    before it. Reads the file in chunks; the last quote is carried over from one chunk to the next."""
+    before it. ric names the contract to use; None means the file must hold one contract only, and
+    reading stops with an error if a second one appears."""
     parts = {day: [] for day in days}
-    last_quote = pd.DataFrame([[np.nan] * 4], columns=QUOTE_FIELDS)
-    reader = pd.read_csv(path, usecols=lambda c: c in COLUMNS, chunksize=CHUNK, nrows=max_rows,
-                         dtype={"#RIC": "string", "Domain": "string", "Date-Time": "string", "Type": "string"})
-    for chunk in reader:
-        for column in NUMERIC:
-            chunk[column] = pd.to_numeric(chunk[column], errors="coerce")
-        is_quote = chunk["Type"] == "Quote"
-        quotes = chunk[QUOTE_FIELDS].where(is_quote)
-        # The quote in force at every row: the last quote row at or before it (carried over from the
-        # previous chunk for the first rows). A trade row's own quote fields are empty, so it gets the
-        # quote before it.
-        filled = pd.concat([last_quote, quotes]).ffill().iloc[1:]
-        filled.index = chunk.index
-        if is_quote.any():
-            last_quote = filled[is_quote].iloc[[-1]].reset_index(drop=True)
+    carried: Dict[str, pd.DataFrame] = {}
+    contracts = set()
+    for chunk in read_chunks(path, max_rows):
+        if ric is None:
+            contracts.update(chunk["#RIC"].unique())
+            if len(contracts) > 1:
+                raise SystemExit(f"The file holds more than one contract ({', '.join(sorted(contracts))}); "
+                                 f"choose one with --ric.")
+        else:
+            chunk = chunk[chunk["#RIC"] == ric]
+            if chunk.empty:
+                continue
+        filled = quotes_in_force(chunk, carried)
         trades = (chunk["Type"] == "Trade") & chunk["Price"].notna()
         if not trades.any():
             continue
@@ -282,13 +147,14 @@ def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: int | None 
     return segments
 
 
-def stats(path: Path, out: Path, days=DAYS, session=SESSION, max_rows: int | None = None) -> dict:
+def stats(path: Path, out: Path, days=DAYS, session=SESSION, max_rows: Optional[int] = None,
+          ric: Optional[str] = None) -> dict:
     start = time.perf_counter()
-    segments = trade_segments(path, days, session, max_rows)
+    segments = trade_segments(path, days, session, max_rows, ric)
     if not segments:
         raise SystemExit("No trades in the chosen days and hours.")
     facts = stylised_facts(segments)
-    facts["source"] = {"days": list(days), "session_utc": list(session), "tick": TICK,
+    facts["source"] = {"days": list(days), "session_utc": list(session), "tick": TICK, "ric": ric,
                        "trades_per_day": [len(s["trade"]) for s in segments]}
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:
@@ -311,14 +177,17 @@ def main(argv=None):
     stats_cmd.add_argument("--days", nargs="+", default=list(DAYS), help="days to use, YYYY-MM-DD (default 5 and 7 May 2010)")
     stats_cmd.add_argument("--session", nargs=2, default=list(SESSION), metavar=("FROM", "TO"),
                            help="hours to use, HH:MM in UTC (default 13:30 20:15)")
+    stats_cmd.add_argument("--ric", default=None,
+                           help="the contract to use (needed only if the file holds more than one)")
     stats_cmd.add_argument("--out", type=Path, default=STATS_OUT)
     args = parser.parse_args(argv)
     if not args.path.exists():
         raise SystemExit(f"No such file: {args.path}")
     if args.command == "inspect":
+        from experiments.emini_inspect import inspect      # imported here: emini_inspect imports this file
         inspect(args.path, args.max_rows)
     else:
-        stats(args.path, args.out, tuple(args.days), tuple(args.session), args.max_rows)
+        stats(args.path, args.out, tuple(args.days), tuple(args.session), args.max_rows, args.ric)
 
 
 if __name__ == "__main__":
