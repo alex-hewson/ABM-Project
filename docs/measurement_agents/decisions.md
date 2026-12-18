@@ -96,6 +96,9 @@ own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` 
   - What stays in the simulation loop: the step-by-step state of the trading agents and of the outside
     processes (q(t), λ(t), the true value, news, the Poisson trader and the shock), which are not
     measurements of the book.
+    (In D48 these outside processes moved out of the loop into `abm/step_processes.py`, and the momentum
+    traders' typical size and buy chance into `MomentumBuyChances` in `abm/agents/momentum_trader.py`;
+    see `docs/simulation/decisions.md`.)
 - **Checked** (30 November 2026): every field of `SimulationResult` is identical before and after for 15
   setups: the paper's model (both methods, with and without recording), Eq. 4, three volatility
   provider setups (one with the per-agent method), order splitting with fixed-depth and with

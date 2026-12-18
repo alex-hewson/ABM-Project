@@ -125,14 +125,13 @@ class PlacingProvider(LiquidityProvider):
     sampler: Optional[DistanceSampler] = field(default=None, repr=False)
     counts: Optional[PlacementCounts] = field(default=None, repr=False)
 
-    def submit(self, book: OrderBook, timestamp: int, fallback_price: int, rng: Optional[random.Random] = None,
+    def submit(self, book: OrderBook, timestamp: int, fallback_price: int, rng: random.Random,
                lambda_: Optional[float] = None) -> int:
-        r = rng or random
-        side = Side.BID if r.random() < self.q_provider else Side.ASK
+        side = Side.BID if rng.random() < self.q_provider else Side.ASK
         ref = reference_price(book, side, fallback_price)
         opposite = book.best_ask() if side is Side.BID else book.best_bid()
         while True:
-            delta = self.sampler.draw(r)
+            delta = self.sampler.draw(rng)
             price = ref - delta if side is Side.BID else ref + delta
             crosses = opposite is not None and (price >= opposite if side is Side.BID else price <= opposite)
             if not crosses or self.sampler.settings.crossing == "allow":

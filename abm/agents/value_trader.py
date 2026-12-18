@@ -9,8 +9,8 @@ import random
 from dataclasses import dataclass
 from typing import Optional
 
-from abm.agents.preis import is_turn
-from abm.orderbook import OrderBook, Side
+from abm.agents.base import Conditions, TradingAgent
+from abm.orderbook import OrderBook, OrderResult, Side
 
 
 def draw_value_shift(rng: random.Random, spread: float) -> float:
@@ -38,7 +38,7 @@ def market_price(book: OrderBook, reference: float) -> float:
 
 
 @dataclass
-class ValueTrader:
+class ValueTrader(TradingAgent):
     '''
     It has its own idea of what the asset is worth: the asset's true value, which every value trader
     estimates (the simulation passes it in as `reference`), plus the trader's own fixed error, its shift.
@@ -60,19 +60,16 @@ class ValueTrader:
     agent_id: int
     mu: float          # probability of submitting an order on its step (the same rate as a taker)
     shift: float       # its value is the true value (`reference`) plus this many ticks (+ or -)
-    interval: int = 1  # gets a chance to act every interval-th step (see AgentType)
-    size: int = 1      # units per order
-    offset: int = 0    # which of those steps: acts when (timestamp + offset) is a multiple of interval
+    # interval, size and offset: see TradingAgent (base.py)
 
-    def maybe_submit(
-            self, book: OrderBook, timestamp: int, reference: float, rng: Optional[random.Random] = None,
-            ) -> Optional[int]:
-        if not is_turn(timestamp, self.interval, self.offset):
-            return None        # not this agent's step: nothing happens, and no random number is used
-        r = rng or random
-        if r.random() >= self.mu:
-            return None
-        return self.submit(book, timestamp, reference)
+    @property
+    def rate(self) -> float:
+        return self.mu
+
+    def maybe_submit(self, book: OrderBook, timestamp: int, reference: float,
+                     rng: random.Random) -> Optional[int]:
+        """On its turn, with probability mu, submit (below). None if it did not act."""
+        return self.submit(book, timestamp, reference) if self.takes_turn(timestamp, rng) else None
 
     def submit(self, book: OrderBook, timestamp: int, reference: float) -> Optional[int]:
         '''
@@ -90,4 +87,10 @@ class ValueTrader:
         if value < price:
             return book.submit_limit_order(Side.ASK, math.ceil(value), timestamp,
                                            agent_id=self.agent_id, quantity=self.size)
+        return None
+
+    def act(self, book: OrderBook, timestamp: int, conditions: Conditions,
+            rng: random.Random) -> Optional[OrderResult]:
+        """submit, with the true value from the conditions. A limit order, so None."""
+        self.submit(book, timestamp, conditions.true_value)
         return None

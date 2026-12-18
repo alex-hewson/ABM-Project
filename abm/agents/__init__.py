@@ -1,6 +1,7 @@
 """
 The trading agents, one file per kind:
 
+    base.py                what every trading agent shares (its turn, act) and the Conditions (D48)
     preis.py               the paper's liquidity providers and takers, and agent types (speed, order size)
     value_trader.py        value traders (D28)
     momentum_trader.py     momentum traders (D31)

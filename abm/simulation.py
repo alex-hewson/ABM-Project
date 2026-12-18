@@ -1,29 +1,36 @@
 """
 Simulation loop for the Preis et al. (2006) order book model.
 
-Wires together the trading agents (abm/agents/)
-around the OrderBook matching engine (orderbook.py). 
-Cancellcation also occurs here, as it isn't agent behaviour (An agent can't cancel anothers resting order).
-Hence cancellation implemented here as a book-level sweep, with probability delta once per step (as in the paper)
+Wires together the trading agents (abm/agents/), the step processes (abm/step_processes.py) and the
+measurement agents (abm/measurement_agents.py) around the OrderBook matching engine (orderbook.py).
+Cancellation also happens here, as a book-level sweep with probability delta per order once per step
+(as in the paper), since it isn't agent behaviour (an agent can't cancel another's resting order).
 
+The paper's Eq. 1, with
+  N(t)   the total number of resting orders
+  alpha  the chance that a liquidity provider submits a limit order in a step
+  N_A    the number of liquidity providers (equal to the number of takers in the simple model)
+  delta  the chance that a resting order is cancelled in a step
+  mu     the chance that a liquidity taker submits a market order in a step
 
-Per-step order, following the paper's Eq. 1,
+N(t+1) = (N(t) + alpha*N_A) - (N(t) + alpha*N_A)*delta - mu*N_A
 
-N(t) is total number of orders
-alpha is rate that liquidity providers submit limit orders (or prob of them submitting an order individually)
-N_A is the number of liquidity providers (equals number of takers in simple model)
-delta is probability of order being removed (cancelled)
-mu is rate that liq takers submit market orders
+follows from this order within each step (D48):
+  0. The step processes fill in the step's Conditions (q(t), lambda(t), the true value, the momentum
+     buy chances): what the trading agents are told.
+  1. Providers act (submit limit orders).
+  2. Cancellation sweep over all resting orders (including this step's new ones).
+  3. Takers act (submit market orders), with the value and momentum traders.
+  4. The step processes move on: the true value's step and any news, q(t) advances, and any shock or
+     Poisson trader's order.
+  5. The measurement agents observe the book (D47).
 
-N(t+1) = (N(t) + alpha*N_A) - (N(t) + alpha*N_A)*delta - mu*N_A:
-  1. Providers act (submit limit orders)
-  2. Cancellation sweep over all resting orders (including this step's new ones)
-  3. Takers act (submit market orders)
-  4. The measurement agents observe the book (abm/measurement_agents.py, D47)
+This ordering is what makes the equilibrium depth match the paper's Eq. 2-3. A freshly placed order
+can be cancelled in the step it was created, and takers only see the book after cancellation.
 
-This ordering is what makes the equilibrium depth match the paper's Eq. 2-3.
-A freshly-placed order can be cancelled in the step it was created, and takers
-only see the book after cancellation.
+Two clocks: `t` counts every step from the start of the pre-opening; it is the timestamp on orders and
+decides agents' turns. `step` counts from 0 at the first step after the pre-opening (step = t -
+pre_opening_steps); the measurement agents, the step processes and every recorded series use it.
 """
 
 from __future__ import annotations
@@ -36,19 +43,19 @@ from typing import Dict, List, Mapping, Optional, Sequence
 import numpy as np
 
 from abm.orderbook import OrderBook, Side, OrderResult
+from abm.agents.base import Conditions
 from abm.agents.preis import LiquidityProvider, LiquidityTaker, AgentType
 from abm.agents.value_trader import ValueTrader, draw_value_shift
-from abm.agents.momentum_trader import MomentumTrader, TypicalSize, momentum_buy_probability
+from abm.agents.momentum_trader import MomentumTrader, MomentumBuyChances
 from abm.buy_probability import SideProbability
 from abm.agents.order_splitting import HiddenOrders, SplittingSettings, SplittingTaker
 from abm.agents.placement import DistanceSampler, PlacementCounts, PlacementSettings, PlacingProvider
-from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings, volatility_depth
+from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings
 from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, TrendAgent,
                                     VolatilityAgent)
-
-
-SHOCK_AGENT_ID = -1    # agent_id on the shock's orders, so its trades can be told apart
-POISSON_AGENT_ID = -2  # agent_id on the Poisson trader's orders
+from abm.step_processes import (SHOCK_AGENT_ID, POISSON_AGENT_ID, Eq4Depth, MomentumChances, News,  # noqa: F401
+                                PoissonTrader, ShockOrder, StepProcess, TakerFlow, TrueValue, VolatilityDepth)
+from abm.turns import Phase
 
 
 @dataclass
@@ -67,10 +74,10 @@ class Shock:
 
 @dataclass
 class SimulationResult:
-    """Everything you'd want to inspect or plot after a run."""
+    """Everything recorded in a run, for inspection and plots."""
     mid_price_series: List[Optional[float]]   # one entry per step (post pre-opening)
-    total_orders_series: List[int]             # book depth over time -- your instability signal
-    n_match_failures: int                       # count of taker orders that hit an empty book
+    total_orders_series: List[int]             # number of resting orders at the end of each step
+    n_match_failures: int                       # market orders of takers and momentum traders not filled completely
     n_trades: int
     book: OrderBook                              # final book state, for further inspection
 
@@ -149,10 +156,9 @@ def check_stability_condition(alpha: float, mu: float, delta: float) -> None:
     """
     Paper's Eq. 1-3: the book only stays populated in equilibrium if
     alpha* = alpha * (1 - delta) > mu. If this doesn't hold, the book
-    empties out over time regardless of what the agents do -- that's a
-    parameter problem, not a finding, so we fail loudly here rather than
-    let you spend an hour debugging a simulation that was never going to
-    stabilize.
+    empties out over time regardless of what the agents do. That is a
+    parameter problem, not a finding, so the run is refused here rather
+    than left to fail later.
     """
     alpha_star = alpha * (1 - delta)
     if not (alpha_star > mu):
@@ -176,18 +182,6 @@ def _check_mix(mix: Optional[Mapping[AgentType, int]], n_agents: int, name: str)
         raise ValueError(f"{name}: the numbers of agents must add up to n_agents = {n_agents}, "
                          f"got {sum(mix.values())}")
     return {agent_type: count for agent_type, count in mix.items() if count > 0}
-
-
-def _turn_lists(agents) -> List[List[List[int]]]:
-    """For the fast method: which agents get their chance on which steps.
-
-    One entry per agent type. Each entry is a list of `interval` lists of agent indices: entry[r]
-    holds the agents of that type whose turn comes on the steps t with t % interval == r."""
-    by_type: Dict[tuple, List[List[int]]] = {}
-    for index, agent in enumerate(agents):
-        lists = by_type.setdefault((agent.interval, agent.size), [[] for _ in range(agent.interval)])
-        lists[-agent.offset % agent.interval].append(index)    # (t + offset) % interval == 0
-    return list(by_type.values())
 
 
 def run_simulation(
@@ -397,7 +391,7 @@ def run_simulation(
         raise ValueError("placement needs the paper's unit providers, without Eq. 4 or volatility")
     provider_mix = _check_mix(provider_mix, n_agents, "provider_mix")
     taker_mix = _check_mix(taker_mix, n_agents - n_value_traders - n_momentum_traders, "taker_mix")
-    fast = method == "fast"    #Checks which method has been selected
+    fast = method == "fast"
     check_stability_condition(alpha, mu, delta)
 
     rng = random.Random(seed)
@@ -405,7 +399,8 @@ def run_simulation(
     news_rng = random.Random(None if seed is None else f"news-{seed}")
     poisson_rng = random.Random(None if seed is None else f"poisson-{seed}")    # the same for the Poisson trader
     split_rng = random.Random(None if seed is None else f"split-{seed}")        # and for the hidden orders
-    # Measurement agents (D47). The event recorder listens to the book's trades as they happen; the
+
+    # --- Measurement agents (D47). The event recorder listens to the book's trades as they happen; the
     # others observe at the end of each step. None of them uses random numbers.
     recorder = EventRecorder(keep_log=record_trades) if (record_trade_prices or record_trades) else None
     book = OrderBook(keep_trades=keep_trades, on_trade=recorder.on_trade if recorder is not None else None)
@@ -415,9 +410,10 @@ def run_simulation(
                              snapshot_every=depth_record_every)
     mid_agent = MidPriceAgent()
     summariser = EventSummariser(recorder, n_steps, block=trade_summary_block) if record_trade_prices else None
+    volatility_agent = VolatilityAgent(volatility, mid_agent) if volatility is not None else None
 
-    # Agents are created type by type. Within a type, agent i gets offset i % interval, which spreads
-    # that type evenly over the steps. With the default mix this is the paper's population.
+    # --- Trading agents. They are created type by type. Within a type, agent i gets offset i % interval,
+    # which spreads that type evenly over the steps. With the default mix this is the paper's population.
     provider_ids, taker_ids = itertools.count(0), itertools.count(n_agents)     # agent ids, as before
     provider_class = VolatilityProvider if volatility is not None else LiquidityProvider
     providers = [
@@ -425,7 +421,6 @@ def run_simulation(
                        interval=agent_type.interval, size=agent_type.size, offset=i % agent_type.interval)
         for agent_type, count in provider_mix.items() for i in range(count)
     ]
-    volatility_agent = VolatilityAgent(volatility, mid_agent) if volatility is not None else None
     # Placement from the best price (D45): every provider uses the same distribution and shares one
     # set of counts. They keep their ids, rates and turns.
     placement_counts = PlacementCounts() if placement is not None else None
@@ -462,177 +457,77 @@ def run_simulation(
     ]
     orders = list(dict.fromkeys(listed))                   # each order once, for reading the trends
     trend_agent = TrendAgent(momentum_window, orders, n_steps, mid_agent) if momentum_traders else None
-    typical = {order: TypicalSize() for order in orders}        # each order's typical prediction size
+
     # The measurement agents in the order they observe at the end of a step (D47).
     measurers = [a for a in (recorder, queue_agent, mid_agent, volatility_agent, trend_agent, summariser)
                  if a is not None]
-    provider_turns, taker_turns, value_turns = _turn_lists(providers), _turn_lists(takers), _turn_lists(value_traders)
-    momentum_turns = _turn_lists(momentum_traders)
 
-    def acting_agents(turns: List[List[List[int]]], t: int, probability: float) -> List[int]:
-        """Fast method: the agents that act in step t. For each type, take the agents whose turn it
-        is, draw how many of them act from a Binomial, and pick that many at random."""
-        acting: List[int] = []
-        for lists in turns:
-            on_turn = lists[t % len(lists)]
-            if on_turn:
-                #rng.sample(population, k) selects k unique elements from population w/o replacement
-                acting += [on_turn[j] for j in rng.sample(range(len(on_turn)),
-                                                          rng.binomialvariate(len(on_turn), probability))]
-        if len(turns) > 1:
-            rng.shuffle(acting)     # so that no type always goes first within a step
-        return acting
+    # --- Who acts in each part of a step (abm/turns.py). Takers, value traders and momentum traders act
+    # in one random order, so no group always goes first.
+    mixed = bool(value_traders or momentum_traders)
+    provider_phase = Phase([providers], fast, rng)
+    taker_phase = Phase([takers, value_traders, momentum_traders], fast, rng, shuffle_fast=mixed,
+                        shuffle_per_agent=mixed or hidden is not None)
 
-    def providers_act(t: int, lam: Optional[float] = None) -> None:
-        """lam, if not None, is this step's mean entry depth lambda(t) (Eq. 4); None means each
-        provider uses its own fixed lambda_."""
-        if fast:
-            #So binomial distribution of agents each with prob alpha, then gives number of active agents.
-            #Then each selected agent submits an order.
-            for i in acting_agents(provider_turns, t, alpha):
-                providers[i].submit(book, t, p0, rng, lambda_=lam)
-        else:
-            for p in providers:
-                #Each agent individually decided whether to submit
-                p.maybe_submit(book, timestamp=t, fallback_price=p0, rng=rng, lambda_=lam)
+    # --- Step processes (abm/step_processes.py), in the order they are called (see there).
+    true_value = TrueValue(p0, true_value_step, rng, n_steps) if value_traders else None
+    news = News(true_value, news_chance, news_jump, news_jump_spread, news_rng) if news_chance > 0 else None
+    flow = TakerFlow(taker_flow, rng, n_steps) if taker_flow is not None else None
+    depth_rule: Optional[StepProcess] = None
+    if depth_coupling > 0:
+        depth_rule = Eq4Depth(lambda_, q_rms, depth_coupling, n_steps)
+    elif volatility is not None:
+        depth_rule = VolatilityDepth(volatility, lambda_, volatility_agent, n_steps)
+    momentum = (MomentumChances(trend_agent, MomentumBuyChances(orders, momentum_window, momentum_scale))
+                if momentum_traders else None)
+    shock_order = ShockOrder(shock.step, shock.size, shock.side) if shock is not None else None
+    poisson = PoissonTrader(poisson_chance, poisson_rate, poisson_rng) if poisson_chance > 0 else None
+    processes = [p for p in (true_value, news, flow, depth_rule, momentum, shock_order, poisson) if p is not None]
+
+    def trading_agents_act(phase: Phase, t: int, conditions: Conditions) -> int:
+        """Every agent of the phase that acts in step t acts. Returns the number of market orders that
+        were not filled completely (the book side they needed was empty, or ran out part-way through a
+        bigger order); under normal conditions it stays 0. Limit orders are never counted."""
+        failures = 0
+        for agent in phase.acting(t):
+            outcome = agent.act(book, t, conditions, rng)
+            if outcome is not None and outcome is not OrderResult.EXECUTED:
+                failures += 1
+        return failures
 
     def cancellation_sweep() -> None:
+        """Each resting order is cancelled with probability delta."""
         if fast:
-            #Randomly selects k orders to be cancelled (k decided as though each agent has prob delta of cancelling)
+            # How many orders are cancelled is drawn from a Binomial, then that many are picked at random.
             k = rng.binomialvariate(book.total_orders(), delta)
             for order_id in book.sample_resting_order_ids(k, rng):
                 book.cancel_order(order_id)
         else:
-            # Snapshot ids first: don't mutate the structure you're iterating.
+            # Ids are listed first, so the book is not changed while it is being read.
             for side in (Side.BID, Side.ASK):
                 for order_id in book.resting_order_ids(side):
                     if rng.random() < delta:
                         book.cancel_order(order_id)
 
-    def takers_act(t: int, q: Optional[float], reference: float, buy_chance: Dict[int, float]) -> int:
-        """Returns the number of market orders that were not filled completely (the book side
-        they needed was empty, or ran out part-way through a bigger order).
-        Also submits the takers orders, under normal conditions failures should stay 0.
-        q, if not None, is this step's shared buy probability (asymmetric flow); None means
-        each taker uses its own fixed q_taker.
-        Value traders act in this part of the step too, with reference as the asset's true value. Their orders are limit orders, so they are never counted as failures.
-        Momentum traders act here as well; buy_chance gives each order of momentum trader its chance
-        of buying this step. Their market orders count as failures like the takers'."""
-        failures = 0
-        if fast and not value_traders and not momentum_traders:
-            for i in acting_agents(taker_turns, t, mu):
-                if takers[i].submit(book, t, rng, q_taker=q) is not OrderResult.EXECUTED:
-                    failures += 1
-        elif fast:
-            # Takers, value traders and momentum traders act in one random order, so no group always
-            # goes first.
-            acting = [(takers[i], "taker") for i in acting_agents(taker_turns, t, mu)] \
-                + [(value_traders[i], "value") for i in acting_agents(value_turns, t, mu)] \
-                + [(momentum_traders[i], "momentum") for i in acting_agents(momentum_turns, t, mu)]
-            rng.shuffle(acting)
-            for agent, kind in acting:
-                if kind == "value":
-                    agent.submit(book, t, reference)
-                elif kind == "momentum":
-                    if agent.submit(book, t, buy_chance[agent.order], rng) is not OrderResult.EXECUTED:
-                        failures += 1
-                elif agent.submit(book, t, rng, q_taker=q) is not OrderResult.EXECUTED:
-                    failures += 1
-        else:
-            everyone = takers + value_traders + momentum_traders
-            if value_traders or momentum_traders or hidden is not None:
-                rng.shuffle(everyone)       # one random order, as in the fast method
-            for agent in everyone:
-                if isinstance(agent, ValueTrader):
-                    agent.maybe_submit(book, timestamp=t, reference=reference, rng=rng)
-                elif isinstance(agent, MomentumTrader):
-                    outcome = agent.maybe_submit(book, t, buy_chance[agent.order], rng)
-                    if outcome is not None and outcome is not OrderResult.EXECUTED:
-                        failures += 1
-                else:
-                    outcome = agent.maybe_submit(book, timestamp=t, rng=rng, q_taker=q)
-                    if outcome is not None and outcome is not OrderResult.EXECUTED:
-                        failures += 1
-        return failures
-
-    # --- Pre-opening: providers only, so takers never face an empty book ---
+    # --- Pre-opening: providers only, so takers never face an empty book. The processes and the
+    # measurement agents start at step 0 (the event recorder ignores pre-opening trades).
     for t in range(pre_opening_steps):
-        providers_act(t)                         # (the event recorder ignores pre-opening trades)
+        trading_agents_act(provider_phase, t, Conditions(start_price=p0))
 
     n_match_failures = 0
-    q_taker_series = np.empty(n_steps) if taker_flow is not None else np.empty(0)
-    lambda_series = np.empty(n_steps) if (depth_coupling > 0 or volatility_agent is not None) else np.empty(0)
-    shock_unfilled = 0
-    true_value_series = np.empty(n_steps) if value_traders else np.empty(0)
-    news_steps: List[int] = []
-    news_jumps: List[float] = []
-    poisson_steps: List[int] = []
-    poisson_sizes: List[int] = []
-    poisson_unfilled: List[int] = []
-    poisson_last = 0                           # step of the Poisson trader's last order (start: step 0)
-    # The true value starts where the pre-opening left the market (the start price if the book still
-    # has no midpoint). It does not depend on the price after that.
-    true_value = book.mid_price()
-    true_value = float(p0) if true_value is None else true_value
-
     for t in range(pre_opening_steps, pre_opening_steps + n_steps):
         step = t - pre_opening_steps
         if recorder is not None:
             recorder.begin_step(step)
-        q_now = taker_flow.q if taker_flow is not None else None     # this step's q, used all step
-        lambda_now = None
-        if depth_coupling > 0:                  # Eq. 4
-            lambda_now = lambda_ * (1 + abs(q_now - 0.5) / q_rms * depth_coupling)
-            lambda_series[step] = lambda_now
-        elif volatility_agent is not None:      # volatility providers (D39), from R published last step
-            lambda_now = volatility_depth(volatility, lambda_, volatility_agent.ratio)
-            lambda_series[step] = lambda_now
-
-        providers_act(t, lambda_now)            # 1. Providers act
-        cancellation_sweep()                    # 2. Each resting order removed w.p. delta
-        if value_traders:
-            true_value_series[step] = true_value
-        buy_chance: Dict[int, float] = {}
-        if momentum_traders:
-            full = trend_agent.full             # moves published by the trend agent last step
-            for order in orders:
-                move = trend_agent.moves[order]
-                size = typical[order]
-                # Compared with the typical size of the earlier predictions, then added to it.
-                warmed_up = size.count >= momentum_window and size.value > 0
-                buy_chance[order] = momentum_buy_probability(move, momentum_scale * size.value) if warmed_up else 0.5
-                if full:
-                    size.add(move)
-        n_match_failures += takers_act(t, q_now, true_value, buy_chance)    # 3. Takers (and value/momentum traders) act
-        if value_traders and true_value_step > 0:
-            true_value += rng.gauss(0.0, true_value_step)     # short-term uncertainty: next step's true value
-        if news_chance > 0 and news_rng.random() < news_chance:
-            # News (D32): a jump of random size around news_jump ticks, up or down with equal chance.
-            jump = abs(news_rng.gauss(news_jump, news_jump_spread)) * news_rng.choice((1, -1))
-            true_value += jump
-            news_steps.append(step)
-            news_jumps.append(jump)
-        if taker_flow is not None:
-            q_taker_series[step] = q_now
-            taker_flow.advance(rng)             # next step's value; step 0 used the starting value
-
-        if shock is not None and step == shock.step:
-            # One large market order. It uses no random numbers.
-            traded_before = book.volume_traded
-            book.submit_market_order(shock.side, t, agent_id=SHOCK_AGENT_ID, quantity=shock.size)
-            shock_unfilled = shock.size - (book.volume_traded - traded_before)   # above 0 if that side ran out
-        if poisson_chance > 0 and poisson_rng.random() < poisson_chance:
-            # Poisson trader (D34): one market order, larger the longer since its last.
-            size = max(1, round(poisson_rate * (step - poisson_last)))
-            side = Side.BID if poisson_rng.random() < 0.5 else Side.ASK
-            traded_before = book.volume_traded
-            book.submit_market_order(side, t, agent_id=POISSON_AGENT_ID, quantity=size)
-            poisson_steps.append(step)
-            poisson_sizes.append(size if side is Side.BID else -size)
-            poisson_unfilled.append(size - (book.volume_traded - traded_before))
-            poisson_last = step
-
-        for agent in measurers:                 # 4. The measurement agents observe (D47)
+        conditions = Conditions(start_price=p0)
+        for process in processes:               # 0. What the trading agents are told this step
+            process.start_of_step(conditions, book, step)
+        trading_agents_act(provider_phase, t, conditions)                       # 1. Providers act
+        cancellation_sweep()                                                    # 2. Cancellations
+        n_match_failures += trading_agents_act(taker_phase, t, conditions)     # 3. Takers (and value/momentum traders) act
+        for process in processes:               # 4. True value, news, q(t), shock, Poisson trader
+            process.after_trading(book, t, step)
+        for agent in measurers:                 # 5. The measurement agents observe (D47)
             agent.observe(book, step)
 
     return SimulationResult(
@@ -644,8 +539,8 @@ def run_simulation(
         depth_profile_sum=queue_agent.depth_sum,
         n_depth_snapshots=queue_agent.n_snapshots,
         trade_price_steps=summariser.summaries if summariser is not None else {},
-        q_taker_series=q_taker_series,
-        lambda_series=lambda_series,
+        q_taker_series=flow.series if flow is not None else np.empty(0),
+        lambda_series=depth_rule.series if depth_rule is not None else np.empty(0),
         best_bid_series=queue_agent.best_bid_series,
         best_ask_series=queue_agent.best_ask_series,
         n_bids_series=queue_agent.n_bids_series,
@@ -657,13 +552,13 @@ def run_simulation(
         trade_steps=np.array(recorder.trade_steps if recorder is not None else [], dtype=int),
         trade_prices=np.array(recorder.trade_prices if recorder is not None else [], dtype=int),
         trade_mids=np.array(recorder.trade_mids if recorder is not None else [], dtype=float),
-        shock_unfilled=shock_unfilled,
-        true_value_series=true_value_series,
-        news_steps=np.array(news_steps, dtype=int),
-        news_jumps=np.array(news_jumps, dtype=float),
-        poisson_steps=np.array(poisson_steps, dtype=int),
-        poisson_sizes=np.array(poisson_sizes, dtype=int),
-        poisson_unfilled=np.array(poisson_unfilled, dtype=int),
+        shock_unfilled=shock_order.unfilled if shock_order is not None else 0,
+        true_value_series=true_value.series if true_value is not None else np.empty(0),
+        news_steps=np.array(news.steps if news is not None else [], dtype=int),
+        news_jumps=np.array(news.jumps if news is not None else [], dtype=float),
+        poisson_steps=np.array(poisson.steps if poisson is not None else [], dtype=int),
+        poisson_sizes=np.array(poisson.sizes if poisson is not None else [], dtype=int),
+        poisson_unfilled=np.array(poisson.unfilled if poisson is not None else [], dtype=int),
         hidden_order_sizes=np.array(hidden.sizes if hidden is not None else [], dtype=np.int64),
         placement_counts=vars(placement_counts).copy() if placement_counts is not None else {},
         value_shifts=np.array([v.shift for v in value_traders]),

@@ -81,7 +81,7 @@ class SplittingTaker(LiquidityTaker):
     used."""
     hidden: Optional[HiddenOrders] = field(default=None, repr=False)
 
-    def submit(self, book: OrderBook, timestamp: int, rng: Optional[random.Random] = None,
+    def submit(self, book: OrderBook, timestamp: int, rng: random.Random,
                q_taker: Optional[float] = None) -> OrderResult:
         side = self.hidden.next_side()
         result, _ = book.submit_market_order(side, timestamp, agent_id=self.agent_id, quantity=1)
