@@ -24,7 +24,7 @@ from typing import Dict, List, Sequence
 import numpy as np
 
 from analysis.autocorr import change_autocorrelations
-from analysis.hurst import local_slopes, log_spaced_taus
+from analysis.hurst import local_slopes, log_spaced_taus, pooled_rms_at_lags
 
 LAGS = np.array(log_spaced_taus(1, 20_000, 40))        # lags for the RMS change and H, in trades
 KURTOSIS_LAGS = (1, 10, 100, 1000)
@@ -43,7 +43,9 @@ SIGN_FIT = (10, 1000)                                  # lags over which the pow
 
 def trade_signs(segment: Dict[str, np.ndarray]) -> np.ndarray:
     """+1 for a trade above the mid-price in force just before it (a buy hitting the ask), -1 below it
-    (a sell hitting the bid), 0 at the mid-price or with no mid-price, where the side cannot be told."""
+    (a sell hitting the bid), 0 at the mid-price or with no mid-price, where the side cannot be told.
+    A 0 adds nothing to a sum over trades but is still counted, so the response function and the sign
+    autocorrelation are weakened by about the share of such trades (reported as share_unknown)."""
     s = np.sign(segment["trade"] - segment["mid"])
     return np.nan_to_num(s, nan=0.0)
 
@@ -127,7 +129,9 @@ def response_function(segments: Sequence[Dict[str, np.ndarray]], lags=SIGN_LAGS)
 def sign_autocorrelation(segments: Sequence[Dict[str, np.ndarray]], lags=SIGN_LAGS, signs=trade_signs) -> np.ndarray:
     """Autocorrelation of trade signs at each lag, within segments (never across a gap), pooled over
     segments weighted by the number of pairs. Each segment's own mean sign is subtracted. signs is the
-    function giving one segment's signs (trade_signs, or order_signs to merge fills of one order)."""
+    function giving one segment's signs (trade_signs, or order_signs to merge fills of one order).
+    A segment no longer than the longest lag is left out at every lag, short lags included
+    (stylised_facts reports how many segments were used)."""
     max_lag = int(max(lags))
     num, pairs = np.zeros(max_lag + 1), np.zeros(max_lag + 1)
     for seg in segments:
@@ -201,9 +205,11 @@ def stylised_facts(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
     """All the statistics, as a dict of numbers and small arrays (never the series themselves)."""
     out: dict = {"n_trades": int(sum(len(s["trade"]) for s in segments)), "n_segments": len(segments),
                  "lags": LAGS, "tail_levels": TAIL_LEVELS}
+    # Real data has a timestamp per fill, so the fills of one order can be merged (first_fills).
+    real_data = all("time" in s for s in segments)
+    longest_lag = int(max(SIGN_LAGS))
     for kind in PRICES:
-        rms = np.array([np.sqrt(np.mean(c ** 2)) if len(c := changes(segments, kind, lag)) else np.nan
-                        for lag in LAGS])
+        rms = pooled_rms_at_lags([s[kind] for s in segments], LAGS)
         ok = np.isfinite(rms) & (rms > 0)
         hurst = np.full(len(LAGS), np.nan)
         if ok.sum() >= 2:
@@ -233,15 +239,17 @@ def stylised_facts(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
     signs = np.concatenate([trade_signs(s) for s in segments])
     ac = sign_autocorrelation(segments)
     out["signs"] = {"lags": SIGN_LAGS, "autocorr": ac, "gamma": power_law_exponent(SIGN_LAGS, ac),
-                    "share_buy": float(np.mean(signs > 0)), "share_unknown": float(np.mean(signs == 0))}
-    if all("time" in s for s in segments):              # real data: also with the fills of one order merged
+                    "share_buy": float(np.mean(signs > 0)), "share_unknown": float(np.mean(signs == 0)),
+                    "n_segments_used": sum(len(s["trade"]) > longest_lag for s in segments)}
+    if real_data:                                       # also with the fills of one order merged
         ac = sign_autocorrelation(segments, signs=order_signs)
         n_orders = sum(len(order_signs(s)) for s in segments)
         out["signs"]["orders"] = {"autocorr": ac, "gamma": power_law_exponent(SIGN_LAGS, ac),
-                                  "fills_per_order": float(len(signs) / n_orders) if n_orders else float("nan")}
+                                  "fills_per_order": float(len(signs) / n_orders) if n_orders else float("nan"),
+                                  "n_segments_used": sum(len(order_signs(s)) > longest_lag for s in segments)}
     out["response"] = {"lags": SIGN_LAGS, "per_trade": response_function(segments)}
     out["mid_moves"] = mid_move_stats(segments)
-    if all("time" in s for s in segments):              # real data: also per order, fills merged
+    if real_data:                                       # also per order, fills merged
         out["response"]["per_order"] = response_function([as_orders(s) for s in segments])
     return out
 
@@ -262,7 +270,8 @@ def summary_rows(facts: dict) -> List[tuple]:
         rows.append((f"kurtosis, {lag}-trade mid changes", f"{t['kurtosis'][lag]:.1f}"))
     i = list(LAGS).index(min(LAGS, key=lambda x: abs(x - 1000)))
     j = list(LAGS).index(min(LAGS, key=lambda x: abs(x - 10)))
-    rows += [("H at 10 trades", f"{t['hurst'][j]:.2f}"), ("H at 1000 trades", f"{t['hurst'][i]:.2f}"),
+    # H is taken at the stored lags nearest 10 and 1000 trades; the label gives the lag actually used.
+    rows += [(f"H at {LAGS[j]} trades", f"{t['hurst'][j]:.2f}"), (f"H at {LAGS[i]} trades", f"{t['hurst'][i]:.2f}"),
              ("autocorr. of trade-to-trade mid changes, lag 1", f"{t['autocorr'][1]['signed'][0]:+.2f}"),
              ("bid-ask bounce (trade price, lag 1)", f"{facts['trade']['autocorr'][1]['signed'][0]:+.2f}"),
              ("autocorr. of 100-trade mid changes, lag 1", f"{t['autocorr'][100]['signed'][0]:+.2f}"),
@@ -275,6 +284,8 @@ def summary_rows(facts: dict) -> List[tuple]:
             rows.append((f"autocorr. of trade signs, lag {lag}", f"{g['autocorr'][lags.index(lag)]:+.3f}"))
         rows += [(f"power-law exponent of sign autocorr. ({SIGN_FIT[0]}-{SIGN_FIT[1]} trades)", f"{g['gamma']:.2f}"),
                  ("trades whose side cannot be told (at the mid)", f"{g['share_unknown']:.1%}")]
+        if g.get("n_segments_used", facts["n_segments"]) < facts["n_segments"]:      # some were too short
+            rows.append(("segments long enough for the sign autocorr.", f"{g['n_segments_used']} of {facts['n_segments']}"))
         if "mid_moves" in facts:
             mm = facts["mid_moves"]
             rows += [("mid-price changes: half a tick", f"{mm['half_tick']:.0%}"),

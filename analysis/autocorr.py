@@ -30,7 +30,10 @@ def interval_changes(prices: Sequence[float], interval: int) -> np.ndarray:
 def autocorrelation(x: Sequence[float], max_lag: int) -> np.ndarray:
     """Sample autocorrelation of x at lags 1 to max_lag: how alike x(t) and x(t + lag) are, from
     -1 (opposite) through 0 (unrelated) to 1 (the same). The mean of x is removed first.
-    Returns NaN at every lag if x never varies."""
+    Returns NaN at every lag if x never varies.
+    The sum at each lag has n - lag terms but is divided by the sum over all n (the usual estimator).
+    analysis/stylised.py's sign autocorrelation divides per pair instead; for series much longer
+    than max_lag the two agree closely."""
     x = np.asarray(x, dtype=float)
     if max_lag < 1 or max_lag >= len(x):
         raise ValueError(f"max_lag must be between 1 and {len(x) - 1} for a series of {len(x)} values")

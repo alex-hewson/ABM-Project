@@ -48,7 +48,7 @@ import numpy as np
 
 from experiments import pressure
 from experiments import run as runner
-from experiments.common import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
+from experiments.run_results import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
 
 SIZES = (1000, 500, 250, 125)                          # N_A, largest first
 VALUE_SHARES = (0.0, 0.05, 0.1, 0.2, 0.4, 0.6)

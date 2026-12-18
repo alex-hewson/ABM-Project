@@ -1,16 +1,14 @@
 """
 Helpers shared by several experiment scripts, so that no experiment script imports another one for
-them. Statistics of trade-time segments are in analysis/stylised.py; these work on the results
-files of experiments/run.py, on simulation results, or on command-line options.
+them. Statistics of trade-time segments are in analysis/stylised.py; these work on simulation
+results or on command-line options.
 
     N_AGENTS, parse_mix, describe_mix    default N_A and agent mixes for the shock test and the
                                          event studies (shock, news, pressure)
     trade_segment                        one simulation run as a trade-time segment (D37)
-    hurst_curves, hurst_near             H from the RMS values stored by experiments/run.py
-    approximate_kurtosis                 kurtosis from the stored return histograms
-    mean_stored_autocorrelation          mean of the autocorrelations stored by experiments/run.py
-                                         (not the same as analysis.stylised.mean_autocorrelation,
-                                         which works on trade-time segments)
+
+The statistics read from the result files of experiments/run.py (per step, Phase 1) are in
+experiments/run_results.py.
 """
 
 from __future__ import annotations
@@ -18,8 +16,6 @@ from __future__ import annotations
 import numpy as np
 
 from abm.agents.preis import AgentType
-from analysis.hurst import local_slopes
-from experiments.run import DEPTH_AGENTS
 
 N_AGENTS = 250        # default N_A of the shock test and the event studies
 
@@ -83,37 +79,3 @@ def trade_segment(r, skip_steps: int = 1) -> dict:
             "bid_size": r.best_bid_size_series[before].astype(float),
             "ask_size": r.best_ask_size_series[before].astype(float),
             "size": np.ones(int(keep.sum()))}             # every order of these agents is one unit
-
-
-def hurst_curves(runs, n_agents, price):
-    """(lags, H per run) for one N_A: H derived per run from the stored RMS values, so the average
-    over runs is an average of H (as in the paper), not an H of averaged RMS."""
-    rs = [r for r in runs if r["n_agents"] == n_agents]
-    if not rs:
-        return None, None
-    taus = rs[0]["taus"]
-    return taus, np.array([local_slopes(taus, r["rms"][price]) for r in rs])
-
-
-def hurst_near(taus, h_mean, target):
-    """H at the stored lag closest to target (None if the lags do not reach that far)."""
-    if target > taus[-1] * 1.5:
-        return None
-    return float(h_mean[int(np.argmin(np.abs(np.log(taus) - np.log(target))))])
-
-
-def approximate_kurtosis(runs, bin_edges, price, tau, n_agents=DEPTH_AGENTS):
-    """Kurtosis of the signed increments (3 for a Gaussian), from the binned |Delta p| counts, for the
-    runs at n_agents (500 by default). Only approximate, since every increment is placed at its bin centre."""
-    counts = sum(r["return_counts"][price][tau] for r in runs if r["n_agents"] == n_agents).astype(float)
-    centres = np.sqrt(bin_edges[:-1] * bin_edges[1:])
-    p = counts / counts.sum()
-    return (p * centres ** 4).sum() / (p * centres ** 2).sum() ** 2
-
-
-def mean_stored_autocorrelation(runs, n_agents, price, kind):
-    """Mean over runs of the stored autocorrelation ("signed" or "absolute") at one N_A, or None if
-    the file has none (it was made before they were stored)."""
-    rows = [r["autocorr"][price][kind] for r in runs
-            if r["n_agents"] == n_agents and price in (r.get("autocorr") or {})]
-    return np.nanmean(rows, axis=0) if rows else None

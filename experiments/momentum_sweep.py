@@ -44,7 +44,7 @@ import numpy as np
 from analysis.recovery import impact, recovered_fraction, time_to_recover
 from experiments import run as runner
 from experiments import shock
-from experiments.common import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
+from experiments.run_results import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
 
 SHARES = (0.1, 0.25, 0.5)
 MIXES = ((1,), (2,), (3,), (1, 2, 3), (1, 1, 2), (2, 2, 1), (1, 1, 3), (3, 3, 1), (2, 2, 3), (3, 3, 2))

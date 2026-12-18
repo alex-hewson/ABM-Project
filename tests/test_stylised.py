@@ -6,7 +6,7 @@ Run with: python -m tests.test_stylised   (from the project root)
 import numpy as np
 
 from analysis.stylised import (LAGS, KURTOSIS_LAGS, SIGN_LAGS, as_orders, changes, order_signs, power_law_exponent, sign_autocorrelation,
-                               mid_move_stats, response_function, stylised_facts, trade_signs)
+                               mid_move_stats, response_function, stylised_facts, summary_rows, trade_signs)
 
 
 def check(label, condition):
@@ -134,6 +134,50 @@ def test_response_function():
     facts = stylised_facts([signed_segment(signs)])
     check("stylised_facts keeps the response per trade, and per order only with timestamps",
           "per_trade" in facts["response"] and "per_order" not in facts["response"])
+
+
+def test_bounce_on_a_moving_mid_price():
+    # The mid-price is a random walk with normal steps (variance 1); each trade is half a tick above or
+    # below it at random. A trade-to-trade change is dm + (s' - s)/2: its variance is 1 + 1/2 and the
+    # covariance of neighbouring changes is -(1/4) var(s) = -1/4, so the lag-1 autocorrelation is -1/6.
+    rng = np.random.default_rng(7)
+    n = 300_000
+    mid = np.cumsum(rng.standard_normal(n))
+    facts = stylised_facts([{"trade": mid + 0.5 * rng.choice([-1.0, 1.0], n), "mid": mid,
+                             "spread": np.ones(n), "bid_size": np.ones(n), "ask_size": np.ones(n)}])
+    bounce, mid_ac = facts["trade"]["autocorr"][1]["signed"][0], facts["mid"]["autocorr"][1]["signed"][0]
+    check(f"trade price: lag-1 autocorrelation -1/6 ({bounce:+.3f})", abs(bounce + 1 / 6) < 0.01)
+    check(f"mid-price: no lag-1 autocorrelation ({mid_ac:+.3f})", abs(mid_ac) < 0.01)
+
+
+def test_response_with_persistent_signs():
+    # Signs keep their direction with chance 0.9, so their autocorrelation is rho^l with rho = 0.8; each
+    # trade moves the mid-price by G in its own direction. Then R(l) = G (1 + rho + ... + rho^(l-1))
+    # = G (1 - rho^l) / (1 - rho).
+    rng = np.random.default_rng(8)
+    rho, G, n = 0.8, 0.1, 300_000
+    signs = np.where(np.cumsum(rng.random(n) > 0.9) % 2 == 0, 1.0, -1.0)
+    mid = np.concatenate([[0.0], np.cumsum(G * signs[:-1])])
+    r = response_function([{"trade": mid + 0.5 * signs, "mid": mid}])
+    lags = list(SIGN_LAGS)
+    for lag in (1, 2, 10):
+        expected = G * (1 - rho ** lag) / (1 - rho)
+        got = r[lags.index(lag)]
+        check(f"R({lag}) = {expected:.3f} ({got:.3f})", abs(got - expected) < 0.01)
+
+
+def test_short_segments_are_counted_and_the_h_labels_name_the_lag_used():
+    rng = np.random.default_rng(9)
+    long_one = signed_segment(rng.choice([-1, 1], 20_000))
+    short_one = signed_segment(rng.choice([-1, 1], 5_000))
+    facts = stylised_facts([long_one, short_one])
+    check("one of the two segments is long enough for the sign autocorrelation",
+          facts["signs"]["n_segments_used"] == 1)
+    rows = dict(summary_rows(facts))
+    check("the summary says so", rows.get("segments long enough for the sign autocorr.") == "1 of 2")
+    check("H labels give the lags actually used (10 and 950)", "H at 10 trades" in rows and "H at 950 trades" in rows)
+    check("no such row when every segment is long enough",
+          "segments long enough for the sign autocorr." not in dict(summary_rows(stylised_facts([long_one]))))
 
 
 def test_mid_move_stats():

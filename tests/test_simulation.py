@@ -136,7 +136,7 @@ def test_both_methods_reproduce_eq2_and_expected_trade_rate():
 def test_fast_method_is_statistically_equivalent_to_reference():
     """Same seed gives different runs under the two methods, so compare statistics averaged over
     seeds. Tolerances are ~3 standard errors of the difference, measured from run-to-run spread."""
-    from analysis.hurst import rms_price_change
+    from analysis.hurst import rms_at_lags
     n_agents, n_steps, burn_in, tau, seeds = 100, 3_000, 500, 50, range(12)
     stats = {}
     for method in ("agents", "fast"):
@@ -144,7 +144,7 @@ def test_fast_method_is_statistically_equivalent_to_reference():
         for s in seeds:
             r = run_simulation(n_agents=n_agents, alpha=0.15, mu=0.025, delta=0.025, lambda_=100,
                                n_steps=n_steps, seed=s, method=method)
-            rms.append(rms_price_change(r.mid_price_series[burn_in:], tau))
+            rms.append(rms_at_lags(r.mid_price_series[burn_in:], [tau])[0])
             depth.append(sum(r.total_orders_series[burn_in:]) / (n_steps - burn_in))
             trades.append(r.n_trades / n_steps)
         stats[method] = tuple(sum(v) / len(v) for v in (rms, depth, trades))

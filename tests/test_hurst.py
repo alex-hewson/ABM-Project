@@ -3,7 +3,7 @@ Tests for the Hurst estimator. Run with: python -m tests.test_hurst   (from the 
 
 The estimator is checked against series where the answer is known exactly
 (a straight line has H = 1) or approximately (a random walk has H = 0.5), plus
-one hand-worked RMS calculation.
+hand-worked RMS calculations and a slow pure-Python RMS kept here as a reference.
 
 Multi-run averaging of H(delta tau) is not tested here: it's done by
 experiments/run.py itself now (an earlier standalone analysis/average_hurst.py
@@ -12,11 +12,11 @@ see docs/project_plan.md).
 """
 
 import math
+import random
 
 import numpy as np
 
-from analysis.hurst import (rms_price_change, log_spaced_taus, hurst_curve, synthetic_random_walk,
-                            rms_at_lags, local_slopes)
+from analysis.hurst import log_spaced_taus, rms_at_lags, pooled_rms_at_lags, local_slopes
 
 
 def check(label, condition):
@@ -25,12 +25,39 @@ def check(label, condition):
     assert condition, f"FAILED: {label}"
 
 
-def test_rms_price_change_hand_worked():
+def reference_rms(prices, tau):
+    """RMS of p(t+tau) - p(t) over every t, written out plainly, to check the numpy version against."""
+    diffs = [prices[t + tau] - prices[t] for t in range(len(prices) - tau)]
+    return math.sqrt(sum(d * d for d in diffs) / len(diffs))
+
+
+def random_walk(n_steps, seed=0):
+    """Cumulative sum of IID +-1 steps: H = 0.5 at every lag."""
+    rng = random.Random(seed)
+    price, series = 0.0, [0.0]
+    for _ in range(n_steps):
+        price += 1.0 if rng.random() < 0.5 else -1.0
+        series.append(price)
+    return series
+
+
+def test_rms_hand_worked():
     prices = [0, 1, 3, 6]
+    rms = rms_at_lags(prices, [1, 2])
     # tau=1: diffs 1, 2, 3 -> sqrt((1 + 4 + 9) / 3)
-    check("rms at tau=1", math.isclose(rms_price_change(prices, 1), math.sqrt(14 / 3)))
+    check("rms at tau=1", math.isclose(rms[0], math.sqrt(14 / 3)))
     # tau=2: diffs 3, 5 -> sqrt((9 + 25) / 2)
-    check("rms at tau=2", math.isclose(rms_price_change(prices, 2), math.sqrt(17)))
+    check("rms at tau=2", math.isclose(rms[1], math.sqrt(17)))
+
+
+def test_pooled_rms_never_spans_two_series():
+    # tau=1: changes 1, 2 in the first series and 0 in the second -> sqrt((1 + 4 + 0) / 3). A change
+    # across the gap (3 -> 10) would add 49.
+    rms = pooled_rms_at_lags([[0, 1, 3], [10, 10]], [1, 2])
+    check("tau=1 pools the changes of both series, none across the gap", math.isclose(rms[0], math.sqrt(5 / 3)))
+    # tau=2: only the first series is long enough: change 3
+    check("tau=2 uses only the series longer than the lag", math.isclose(rms[1], 3.0))
+    check("NaN at a lag no series is longer than", np.isnan(pooled_rms_at_lags([[0, 1, 3]], [3])[0]))
 
 
 def test_log_spaced_taus_properties():
@@ -47,37 +74,24 @@ def test_log_spaced_taus_properties():
 
 def test_hurst_of_straight_line_is_one():
     line = [float(t) for t in range(20_000)]
-    taus, hs = hurst_curve(line, min_tau=10, max_tau=5_000, n_points=15)
-    check("ballistic motion: H = 1 at every lag", all(math.isclose(h, 1.0, abs_tol=1e-9) for h in hs))
-
-
-def test_hurst_curve_drops_one_point_at_each_end():
-    walk = synthetic_random_walk(20_000, seed=3)
-    all_taus = log_spaced_taus(10, 2_000, 12)
-    taus, hs = hurst_curve(walk, min_tau=10, max_tau=2_000, n_points=12)
-    check("one H per interior tau", len(taus) == len(hs) == len(all_taus) - 2)
-    check("outer taus are dropped", taus[0] == all_taus[1] and taus[-1] == all_taus[-2])
-
-
-def test_hurst_curve_ignores_lags_longer_than_series():
-    short = synthetic_random_walk(500, seed=4)
-    taus, hs = hurst_curve(short, min_tau=10, max_tau=100_000, n_points=20)
-    check("no tau exceeds the usable series length", max(taus) <= len(short) - 2)
+    taus = log_spaced_taus(10, 5_000, 15)
+    hs = local_slopes(taus, rms_at_lags(line, taus))
+    check("ballistic motion: H = 1 at every lag", np.allclose(hs, 1.0, atol=1e-9))
 
 
 def test_hurst_of_random_walk_is_about_half():
-    walk = synthetic_random_walk(100_000, seed=1)
-    taus, hs = hurst_curve(walk, min_tau=10, max_tau=5_000, n_points=20)
-    mean_h = sum(hs) / len(hs)
+    walk = random_walk(100_000, seed=1)
+    taus = log_spaced_taus(10, 5_000, 20)
+    hs = local_slopes(taus, rms_at_lags(walk, taus))
     # single runs are noisy at large lags (individual H values wander by ~0.1), hence a loose bound
-    check(f"mean H {mean_h:.3f} within 0.05 of 0.5", abs(mean_h - 0.5) < 0.05)
+    check(f"mean H {hs.mean():.3f} within 0.05 of 0.5", abs(hs.mean() - 0.5) < 0.05)
 
 
 def test_rms_at_lags_matches_the_reference_implementation():
-    walk = synthetic_random_walk(3_000, seed=6)
+    walk = random_walk(3_000, seed=6)
     taus = [1, 2, 7, 50, 400]
     fast = rms_at_lags(walk, taus)
-    slow = [rms_price_change(walk, t) for t in taus]
+    slow = [reference_rms(walk, t) for t in taus]
     check("numpy RMS equals the pure-Python RMS at every lag", np.allclose(fast, slow))
 
 
@@ -99,14 +113,13 @@ def test_local_slopes_end_points_are_one_sided():
     check("interior uses the centred difference", np.isclose(slopes[1], 1.5))
 
 
-def test_stored_rms_route_agrees_with_hurst_curve_and_a_random_walk():
-    walk = synthetic_random_walk(100_000, seed=1)
-    taus = np.array(log_spaced_taus(10, 5_000, 20))
+def test_interior_slopes_are_centred_differences_of_the_reference_rms():
+    walk = random_walk(20_000, seed=3)
+    taus = log_spaced_taus(10, 2_000, 12)
     slopes = local_slopes(taus, rms_at_lags(walk, taus))
-    old_taus, old_h = hurst_curve(walk, min_tau=10, max_tau=5_000, n_points=20)
-    check("interior slopes equal hurst_curve's values",
-          np.allclose(slopes[1:-1], old_h) and list(taus[1:-1]) == list(old_taus))
-    check(f"random walk: mean H {slopes.mean():.3f} within 0.05 of 0.5", abs(slopes.mean() - 0.5) < 0.05)
+    logs = [(math.log10(t), math.log10(reference_rms(walk, t))) for t in taus]
+    centred = [(logs[i + 1][1] - logs[i - 1][1]) / (logs[i + 1][0] - logs[i - 1][0]) for i in range(1, len(taus) - 1)]
+    check("interior slopes equal centred differences worked out from the plain RMS", np.allclose(slopes[1:-1], centred))
 
 
 if __name__ == "__main__":

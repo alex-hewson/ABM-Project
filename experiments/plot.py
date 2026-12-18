@@ -52,7 +52,7 @@ from analysis.prices import PRICE_DEFINITIONS
 from analysis.returns import counts_to_density
 from experiments.run import RESULTS_DIR, RESULTS_FORMAT, AGENT_COUNTS, PATH_AGENTS, DEPTH_AGENTS, RETURN_TAUS
 from experiments.provenance import describe
-from experiments.common import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
+from experiments.run_results import approximate_kurtosis, hurst_curves, hurst_near, mean_stored_autocorrelation
 
 
 def load(path: Path, expected_flow: str, eq4: bool = False) -> dict:
