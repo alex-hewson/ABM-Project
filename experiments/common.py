@@ -61,29 +61,33 @@ def plain_mix(mix):
 
 def trade_segment(r, skip_steps: int = 1) -> dict:
     """One run (run with record_sides=True and record_trades=True) as a segment for
-    analysis/stylised.py: per trade, the trade price; the mid-price just before the trade, as the
-    last quote before a trade in real data (D43); and the spread and units at the best prices at the
-    end of the step before the trade's step. Trades in the first skip_steps steps are left out (at
-    least step 0, which has no step before it)."""
+    analysis/stylised.py. Per trade: the trade price and size, and the quote just before it, as the
+    last quote before a trade in real data: the mid-price (D43), the spread and the units at the best
+    bid and ask (D49). Trades in the first skip_steps steps are left out (at least step 0).
+
+    The fills of one order all get the quote from just before the order's first fill, as in the
+    E-mini data, where no quote comes between the fills of one order (D49). The order's id is passed
+    as "time", so the statistics merge the fills of one order the way they merge the E-mini's fills
+    that share a timestamp and side. With one-unit orders every order is one fill, so nothing changes."""
     keep = r.trade_steps >= max(skip_steps, 1)
     before = r.trade_steps[keep] - 1                       # the state at the end of the step before
-    bid, ask = r.best_bid_series, r.best_ask_series
-    step_mid = (bid + ask) / 2
-    step_mid = np.where(np.isfinite(step_mid), step_mid, np.nan)
-    filled = np.copy(step_mid)                             # a step with one side empty keeps the last mid
-    for i in range(1, len(filled)):
-        if not np.isfinite(filled[i]):
-            filled[i] = filled[i - 1]
-    if len(r.trade_mids) == len(r.trade_steps):
-        # The mid-price in the book just before each trade (D43). A trade with one side of the book
-        # empty has none; it keeps the last one before it (or the end-of-step mid, for a first trade).
-        mid = np.asarray(r.trade_mids, dtype=float)[keep]
-        for i in range(len(mid)):
-            if not np.isfinite(mid[i]):
-                mid[i] = mid[i - 1] if i > 0 else filled[before][0]
-    else:
-        mid = filled[before]                               # runs made before trade_mids was recorded
-    return {"trade": r.trade_prices[keep].astype(float), "mid": mid, "spread": (ask - bid)[before],
-            "bid_size": r.best_bid_size_series[before].astype(float),
-            "ask_size": r.best_ask_size_series[before].astype(float),
-            "size": np.ones(int(keep.sum()))}             # every order of these agents is one unit
+    # A trade with one side of the book empty has no mid-price: it keeps the last one before it, or
+    # for a first trade the mid-price at the end of the step before (the last one before that, if a
+    # side was empty then too).
+    step_mid = (r.best_bid_series + r.best_ask_series) / 2
+    for i in range(1, len(step_mid)):
+        if not np.isfinite(step_mid[i]):
+            step_mid[i] = step_mid[i - 1]
+    mid = np.asarray(r.trade_mids, dtype=float)[keep]
+    for i in range(len(mid)):
+        if not np.isfinite(mid[i]):
+            mid[i] = mid[i - 1] if i > 0 else step_mid[before][0]
+    orders = r.trade_orders[keep]
+    first = np.ones(len(orders), dtype=bool)
+    first[1:] = orders[1:] != orders[:-1]
+    at_first = np.maximum.accumulate(np.where(first, np.arange(len(orders)), 0))   # the order's first fill
+    return {"trade": r.trade_prices[keep].astype(float), "mid": mid[at_first],
+            "spread": r.trade_spreads[keep][at_first],
+            "bid_size": r.trade_bid_sizes[keep][at_first].astype(float),
+            "ask_size": r.trade_ask_sizes[keep][at_first].astype(float),
+            "size": r.trade_sizes[keep].astype(float), "time": orders}

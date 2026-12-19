@@ -124,6 +124,16 @@ class SimulationResult:
     # The mid-price in the book just before each of those trades (NaN if one side was empty), as the
     # last quote before a trade in real data: the per-trade mid-price of the statistics (D41, D43).
     trade_mids: np.ndarray = field(default_factory=lambda: np.empty(0))
+    # Also for each of those trades (D49): its size in units, the side of the incoming order (+1 buy,
+    # -1 sell) and that order's id (the fills of one order share it), and the rest of the quote just
+    # before it: the spread (NaN if one side was empty) and the units at the best bid and ask (0 for an
+    # empty side).
+    trade_sizes: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=int))
+    trade_sides: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=int))
+    trade_orders: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    trade_spreads: np.ndarray = field(default_factory=lambda: np.empty(0))
+    trade_bid_sizes: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=int))
+    trade_ask_sizes: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=int))
     # How many units of the shock found nothing left to trade against (0 if there was no shock).
     shock_unfilled: int = 0
     # Value traders (filled only if run_simulation had n_value_traders above 0): the asset's true value
@@ -283,7 +293,8 @@ def run_simulation(
 
     record_trades=True stores the step and price of every trade after the pre-opening, in order
     (result.trade_steps, result.trade_prices), and the mid-price just before each (result.trade_mids),
-    for statistics in trade time. It does not change the run.
+    for statistics in trade time. With them come each trade's size, side and order id, and the spread
+    and units at the best prices just before it (result.trade_sizes etc., D49). It does not change the run.
 
     provider_mix and taker_mix give agents different speeds and order sizes (see AgentType). Each is
     {agent type: number of agents} and must add up to n_agents, e.g.
@@ -552,6 +563,12 @@ def run_simulation(
         trade_steps=np.array(recorder.trade_steps if recorder is not None else [], dtype=int),
         trade_prices=np.array(recorder.trade_prices if recorder is not None else [], dtype=int),
         trade_mids=np.array(recorder.trade_mids if recorder is not None else [], dtype=float),
+        trade_sizes=np.array(recorder.trade_sizes if recorder is not None else [], dtype=int),
+        trade_sides=np.array(recorder.trade_sides if recorder is not None else [], dtype=int),
+        trade_orders=np.array(recorder.trade_orders if recorder is not None else [], dtype=np.int64),
+        trade_spreads=np.array(recorder.trade_spreads if recorder is not None else [], dtype=float),
+        trade_bid_sizes=np.array(recorder.trade_bid_sizes if recorder is not None else [], dtype=int),
+        trade_ask_sizes=np.array(recorder.trade_ask_sizes if recorder is not None else [], dtype=int),
         shock_unfilled=shock_order.unfilled if shock_order is not None else 0,
         true_value_series=true_value.series if true_value is not None else np.empty(0),
         news_steps=np.array(news.steps if news is not None else [], dtype=int),

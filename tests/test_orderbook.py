@@ -213,12 +213,17 @@ def test_trade_hook_and_counter_without_storing_trades():
         book.submit_market_order(Side.BID, 3)      # hits 106
         book.submit_market_order(Side.BID, 4)      # nothing left on the ask side: no trade
 
-    prices = []
-    lean = OrderBook(keep_trades=False, on_trade=prices.append)
+    heard = []
+    lean = OrderBook(keep_trades=False, on_trade=heard.append)
     full = OrderBook()
     play(lean)
     play(full)
-    check("hook receives every trade price in order", prices == [105, 100, 106])
+    prices = [t.price for t in heard]
+    check("hook receives every trade in order", prices == [105, 100, 106])
+    check("each with its size, the incoming side and the incoming order's id",
+          [t.quantity for t in heard] == [1, 1, 1] and [t.aggressor_side for t in heard] == [Side.BID, Side.ASK, Side.BID]
+          and [t.aggressor_order_id for t in heard] == [t.aggressor_order_id for t in full.trades]
+          and len({t.aggressor_order_id for t in heard}) == 3)
     check("n_trades counts trades whether or not they are stored", lean.n_trades == 3 and full.n_trades == 3)
     check("keep_trades=False stores no Trade objects", lean.trades == [])
     check("default still stores them", [t.price for t in full.trades] == [105, 100, 106])

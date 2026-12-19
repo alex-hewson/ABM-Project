@@ -1,7 +1,7 @@
 # Decisions: measurement agents
 
 Decisions for the part of the project that turns everything the model measures into agents of their
-own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` (D1–D37),
+own (branch `measurement-agents`; D49 on branch `orderbook-tidy`). Earlier decisions are in `docs/decisions.md` (D1–D37),
 `docs/volatility_provider/decisions.md` (D38–D40, D46), `docs/takers/decisions.md` (D41–D44) and
 `docs/providers/decisions.md` (D45); numbers carry on from there, so every D number stays unique.
 
@@ -105,3 +105,62 @@ own (branch `measurement-agents`). Earlier decisions are in `docs/decisions.md` 
   volatility providers, placement (both rules), value traders with news, the Poisson trader and a
   shock, momentum traders (with value traders, per-agent method), and mixed agent types. The
   fingerprints recorded before the rewrite are kept in `tests/test_measurement_agents.py`.
+
+---
+
+**D49. The quote recorded with each trade: the one just before it. [Assumed, Checked]**
+- **Why.** The statistics compared with the E-mini (D37) take, for every trade, the spread and the
+  units at the best bid and ask from the end of the step before the trade's step. In the E-mini they
+  are those of the last quote before the trade. In between, a step's providers place their orders
+  and cancellations remove others, so the quote a trade meets is not the one at the end of the step
+  before. D43 made this change for the mid-price only. For the paper's agents (N_A = 500, λ₀ = 100,
+  one run of 50,000 steps, seed 3):
+
+  | quote taken from | mean spread | median units at the best price | 0 or 1 unit at the best price |
+  |---|---|---|---|
+  | end of the step before (until now) | 24.6 ticks | 2 | 45% |
+  | just before each trade | 17.0 ticks | 1 | 61% |
+
+  Only 6% of trades have the same spread either way. The spread a trade meets is narrower, because the
+  providers' new orders fill in the spread before the takers act; the queue is thinner, because new
+  orders inside the spread make new best levels of one unit.
+- **Also.** Every model trade was given a size of 1, and the fills of one order were never merged, so
+  orders larger than one unit (agent types of size above 1, the shock, the Poisson trader) were
+  counted as several one-unit orders.
+- **Decided.**
+  - The book passes every fill to the event recorder as a `Trade`, before the book changes. A
+    `Trade` now also holds the id of the incoming order (`aggressor_order_id`); the fills of one
+    order share it.
+  - With `record_trades=True` the event recorder keeps, for every fill: its size, the side of the
+    incoming order (+1 buy, −1 sell), that order's id, and the spread and units at the best bid and
+    ask just before the fill (`trade_sizes`, `trade_sides`, `trade_orders`, `trade_spreads`,
+    `trade_bid_sizes`, `trade_ask_sizes` in `SimulationResult`). An empty side has spread NaN and 0
+    units.
+  - `trade_segment` (`experiments/common.py`) uses them. Every fill of one order gets the quote from
+    just before the order's first fill, as in the E-mini data, where no quote row comes between the
+    fills of one order. The order's id is passed as the segment's `time`, so the statistics merge the
+    fills of one model order the way they merge E-mini fills that share a timestamp and side. With
+    one-unit orders, every order is one fill and nothing changes.
+  - Only the trades and the quote just before them are recorded. Reporting every event (orders
+    placed, cancellations), which the queue dynamics need, comes with D50.
+- **What changes.** No run changes: the recording uses no random numbers. Of the statistics, the mean
+  spread, the share of spreads of one tick, the units at the best price and the trade size per unit
+  at the best price change for every model. The model's statistics now also include the per-order
+  versions (sign autocorrelation and response function with the fills of one order merged), which
+  equal the per-trade ones while every order is one unit. Every other statistic is unchanged for the
+  trials so far, whose orders are all one unit (the splitters' pieces, the providers, the value and
+  momentum traders). The numbers in D37–D46 stay on the old basis until a trial is rerun.
+- **Implementation** (`abm/orderbook.py`, `abm/measurement_agents.py`, `abm/simulation.py`,
+  `experiments/common.py`; `analysis/stylised.py` only in its descriptions of `time`).
+- **Checked** (19 December 2026):
+  - The whole-run fingerprints of D47 (15 setups) and D48 (26 setups) are unchanged. They leave out the
+    six new fields (`ADDED_FIELDS` in `tests/test_measurement_agents.py`) and cover every field that
+    existed before.
+  - The book's hook receives each fill with its size, side and incoming order id
+    (`tests/test_orderbook.py`); on a hand-built book the recorder keeps the spread just before each
+    trade, and the two fills of one two-unit order share an id (`tests/test_measurement_agents.py`).
+  - In a run with a shock of 40 units, `trade_segment` gives all 40 fills the quote from before the
+    first, the one-fill trades keep their own, and fewer than half of the trades have the spread of the
+    end of the step before (`test_trade_segment_uses_the_quote_just_before_each_order`).
+  - The tests of order splitting, placement, the volatility providers, the trials, the E-mini loader
+    and the statistics still pass.

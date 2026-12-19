@@ -257,7 +257,7 @@ stays unique.
   (`trade_mids`); **decided:** every price statistic now uses it (`experiments/common.py`,
   `trade_segment`), as the trade signs already did. A trade with one side of the book empty keeps the
   last mid-price before it. The spread and the units at the best prices still come from the end of the
-  step before.
+  step before. (Changed in D49: they are now also those just before each trade.)
 - **Needs new runs.** The result files hold only statistics, not the per-trade series, so the model's
   numbers in D37–D42 stay on the old basis; a trial gives numbers on the new basis only when rerun.
   The E-mini's numbers do not change.

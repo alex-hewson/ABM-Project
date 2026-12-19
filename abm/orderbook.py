@@ -68,6 +68,7 @@ class Trade:
     resting_agent_id: Optional[int]
     aggressor_agent_id: Optional[int]
     quantity: int = 1       # units that changed hands in this trade
+    aggressor_order_id: Optional[int] = None   # the incoming order; the fills of one order share it (D49)
 
 
 @dataclass
@@ -175,13 +176,13 @@ class OrderBook:
     and the records shared by both sides (order ids, the trade count and the optional trade log).
     """
 
-    def __init__(self, keep_trades: bool = True, on_trade: Optional[Callable[[int], None]] = None) -> None:
+    def __init__(self, keep_trades: bool = True, on_trade: Optional[Callable[[Trade], None]] = None) -> None:
         """
         keep_trades=False stops the book storing a Trade object per trade (self.trades stays empty;
         self.n_trades still counts them). A 10^6-step run executes millions of trades, so long runs
         that don't need the full record should turn this off.
-        on_trade, if given, is called with the price of every trade as it happens, before the book
-        is changed by that trade.
+        on_trade, if given, is called with every trade (a Trade) as it happens, before the book is
+        changed by that trade, so anything it reads from the book is the state just before the trade.
         """
         self._sides: Dict[Side, BookSide] = {Side.BID: BookSide(Side.BID), Side.ASK: BookSide(Side.ASK)}
         # The price levels of each side, under shorter names. These are the same dict objects as in
@@ -390,6 +391,7 @@ class OrderBook:
                 resting_order=resting_order,
                 aggressor_agent_id=agent_id,
                 quantity=traded,
+                aggressor_order_id=order_id,
             )
             remaining -= traded
             filled = opposite.fill_front(best_opposite, traded)
@@ -405,21 +407,26 @@ class OrderBook:
     def _execute_trade(
         self, timestamp: int, price: int, aggressor_side: Side,
         resting_order: Order, aggressor_agent_id: Optional[int], quantity: int = 1,
+        aggressor_order_id: Optional[int] = None,
     ) -> None:
         self.n_trades += 1
         self.volume_traded += quantity
+        if self._on_trade is None and not self._keep_trades:
+            return
+        trade = Trade(
+            timestamp=timestamp,
+            price=price,
+            aggressor_side=aggressor_side,
+            resting_order_id=resting_order.order_id,
+            resting_agent_id=resting_order.agent_id,
+            aggressor_agent_id=aggressor_agent_id,
+            quantity=quantity,
+            aggressor_order_id=aggressor_order_id,
+        )
         if self._on_trade is not None:
-            self._on_trade(price)
+            self._on_trade(trade)
         if self._keep_trades:
-            self.trades.append(Trade(
-                timestamp=timestamp,
-                price=price,
-                aggressor_side=aggressor_side,
-                resting_order_id=resting_order.order_id,
-                resting_agent_id=resting_order.agent_id,
-                aggressor_agent_id=aggressor_agent_id,
-                quantity=quantity,
-            ))
+            self.trades.append(trade)
 
     # ------------------------------------------------------------------ #
     # Cancellation

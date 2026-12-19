@@ -12,7 +12,8 @@ Each segment is a dict of arrays with one entry per trade, in order:
     bid_size    units resting at the best bid just before the trade
     ask_size    units resting at the best ask just before the trade
     size        the trade's size in units (optional)
-    time        the trade's timestamp (optional; real data), used only to merge the fills of one order
+    time        the trade's timestamp (real data) or its order's id (the model, D49); optional, used
+                only to merge the fills of one order
 
 Time is counted in trades: a lag of 10 is ten trades later.
 """
@@ -51,9 +52,9 @@ def trade_signs(segment: Dict[str, np.ndarray]) -> np.ndarray:
 
 
 def first_fills(segment: Dict[str, np.ndarray]) -> np.ndarray:
-    """True for the first fill of each order: a run of fills that share a timestamp and a side is one
-    market order that took out several resting orders (real data). Without "time" (the model, where
-    every order is one fill) every fill is an order."""
+    """True for the first fill of each order: a run of fills that share a "time" and a side is one
+    market order that took out several resting orders. "time" is the timestamp in real data and the
+    order's id in the model (D49). Without "time" every fill is an order."""
     s = trade_signs(segment)
     keep = np.ones(len(s), dtype=bool)
     if "time" in segment and len(s) > 1:
@@ -205,8 +206,9 @@ def stylised_facts(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
     """All the statistics, as a dict of numbers and small arrays (never the series themselves)."""
     out: dict = {"n_trades": int(sum(len(s["trade"]) for s in segments)), "n_segments": len(segments),
                  "lags": LAGS, "tail_levels": TAIL_LEVELS}
-    # Real data has a timestamp per fill, so the fills of one order can be merged (first_fills).
-    real_data = all("time" in s for s in segments)
+    # With a "time" per fill (a timestamp in real data, the order's id in the model since D49), the
+    # fills of one order can be merged (first_fills).
+    has_orders = all("time" in s for s in segments)
     longest_lag = int(max(SIGN_LAGS))
     for kind in PRICES:
         rms = pooled_rms_at_lags([s[kind] for s in segments], LAGS)
@@ -241,7 +243,7 @@ def stylised_facts(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
     out["signs"] = {"lags": SIGN_LAGS, "autocorr": ac, "gamma": power_law_exponent(SIGN_LAGS, ac),
                     "share_buy": float(np.mean(signs > 0)), "share_unknown": float(np.mean(signs == 0)),
                     "n_segments_used": sum(len(s["trade"]) > longest_lag for s in segments)}
-    if real_data:                                       # also with the fills of one order merged
+    if has_orders:                                       # also with the fills of one order merged
         ac = sign_autocorrelation(segments, signs=order_signs)
         n_orders = sum(len(order_signs(s)) for s in segments)
         out["signs"]["orders"] = {"autocorr": ac, "gamma": power_law_exponent(SIGN_LAGS, ac),
@@ -249,7 +251,7 @@ def stylised_facts(segments: Sequence[Dict[str, np.ndarray]]) -> dict:
                                   "n_segments_used": sum(len(order_signs(s)) > longest_lag for s in segments)}
     out["response"] = {"lags": SIGN_LAGS, "per_trade": response_function(segments)}
     out["mid_moves"] = mid_move_stats(segments)
-    if real_data:                                       # also per order, fills merged
+    if has_orders:                                       # also per order, fills merged
         out["response"]["per_order"] = response_function([as_orders(s) for s in segments])
     return out
 

@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from abm.orderbook import OrderBook, Side
+from abm.orderbook import OrderBook, Side, Trade
 
 if TYPE_CHECKING:                       # only for type hints: abm.agents.volatility_provider imports the agents
     from abm.agents.volatility_provider import VolatilitySettings
@@ -262,12 +262,15 @@ class TrendAgent:
 
 
 class EventRecorder:
-    """Records every trade as it happens: the book calls `on_trade` with the price of each fill, before
-    it removes the filled order, so the mid-price read then is the one just before the trade. Trades
-    before the first step (the pre-opening) are not kept.
+    """Records every trade as it happens: the book calls `on_trade` with each fill (a Trade) before it
+    changes, so the quote read then is the one just before the trade. Trades before the first step
+    (the pre-opening) are not kept.
 
     At the end of a step it hands over that step's trade prices as `step_prices`, for the event
-    summariser. With keep_log, it also keeps every trade's step, price and mid-price for the analysis."""
+    summariser. With keep_log, it also keeps, for every fill, its step, price, size, the side of the
+    incoming order (+1 buy, -1 sell) and that order's id, and the quote just before the fill: the
+    mid-price (D43), the spread and the units at the best bid and ask (D49). Where a side of the book
+    is empty, the mid-price and spread are NaN and that side's units are 0."""
 
     def __init__(self, book: Optional[OrderBook] = None, keep_log: bool = False):
         self.book = book
@@ -278,20 +281,34 @@ class EventRecorder:
         self.trade_steps: List[int] = []
         self.trade_prices: List[int] = []
         self.trade_mids: List[float] = []
+        self.trade_sizes: List[int] = []
+        self.trade_sides: List[int] = []
+        self.trade_orders: List[int] = []
+        self.trade_spreads: List[float] = []
+        self.trade_bid_sizes: List[int] = []
+        self.trade_ask_sizes: List[int] = []
 
     def begin_step(self, step: int) -> None:
         self.step = step
         self._current = []
 
-    def on_trade(self, price: int) -> None:
+    def on_trade(self, trade: Trade) -> None:
         if self.step < 0:
             return
-        self._current.append(price)
+        self._current.append(trade.price)
         if self.keep_log:
+            book = self.book
             self.trade_steps.append(self.step)
-            self.trade_prices.append(price)
-            mid = self.book.mid_price()
+            self.trade_prices.append(trade.price)
+            mid = book.mid_price()
             self.trade_mids.append(float("nan") if mid is None else float(mid))
+            self.trade_sizes.append(trade.quantity)
+            self.trade_sides.append(trade.aggressor_side.value)
+            self.trade_orders.append(trade.aggressor_order_id)
+            bid, ask = book.best_bid(), book.best_ask()
+            self.trade_spreads.append(float("nan") if bid is None or ask is None else float(ask - bid))
+            self.trade_bid_sizes.append(0 if bid is None else book.depth_at(Side.BID, bid))
+            self.trade_ask_sizes.append(0 if ask is None else book.depth_at(Side.ASK, ask))
 
     def observe(self, book: OrderBook, step: int) -> None:
         self.step_prices = self._current

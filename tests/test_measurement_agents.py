@@ -114,6 +114,13 @@ def test_event_recorder_and_summariser():
     check(f"every trade is kept with its step ({recorder.trade_steps}) and price ({recorder.trade_prices})",
           recorder.trade_steps == [0, 1, 1, 3, 4] and recorder.trade_prices == [1000, 996, 996, 1001, 995])
     check("with the mid-price just before each trade", recorder.trade_mids[0] == (996 + 1000) / 2)
+    check(f"and the spread just before each trade ({recorder.trade_spreads})",
+          recorder.trade_spreads[0] == 1000 - 996)
+    check(f"each trade's size, side and order id ({recorder.trade_sizes}, {recorder.trade_sides}, "
+          f"{recorder.trade_orders})",
+          recorder.trade_sizes == [1] * 5 and recorder.trade_sides == [1, -1, -1, 1, -1]
+          and recorder.trade_orders[1] == recorder.trade_orders[2]
+          and len(set(recorder.trade_orders)) == 4)
     s = summariser.summaries
     check("blocks of 2 steps: 3 blocks, the last one shorter", len(s["first"]) == 3)
     check("block 0 (steps 0-1): first 1000, last 996, upper median 996, mean",
@@ -201,15 +208,54 @@ def _as_plain(v):
     return v
 
 
+# Fields added to SimulationResult after the fingerprints were taken. They record more about the same
+# run, so they are left out: the fingerprint still covers every field that existed before.
+ADDED_FIELDS = {"trade_sizes", "trade_sides", "trade_orders", "trade_spreads", "trade_bid_sizes",
+                "trade_ask_sizes"}      # D49
+
+
 def whole_run_fingerprint(r) -> str:
-    """One hash of every field of the result (the final book by its size, trades and best prices)."""
+    """One hash of every field of the result (the final book by its size, trades and best prices),
+    leaving out ADDED_FIELDS."""
     fields = {}
     for f in dataclasses.fields(r):
+        if f.name in ADDED_FIELDS:
+            continue
         if f.name == "book":
             fields["book"] = [r.book.total_orders(), r.book.n_trades, r.book.best_bid(), r.book.best_ask()]
         else:
             fields[f.name] = _digest(_as_plain(getattr(r, f.name)))
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def test_trade_segment_uses_the_quote_just_before_each_order():
+    """D49: the spread and best sizes are those just before each trade, and every fill of one order
+    gets the quote from just before the order's first fill, as in the E-mini data."""
+    from experiments.common import trade_segment
+    shock_step = 700
+    r = run_simulation(**BASE, **REC, shock=Shock(step=shock_step, size=40, side=Side.ASK))
+    seg = trade_segment(r)
+    keep = r.trade_steps >= 1
+    check("one entry per trade, with its real size",
+          len(seg["trade"]) == keep.sum() and seg["size"].sum() == r.trade_sizes[keep].sum())
+    shock_fills = (r.trade_steps[keep] == shock_step) & (r.trade_sizes[keep] >= 1) \
+        & (seg["time"] == seg["time"][(r.trade_steps[keep] == shock_step)][-1])
+    check(f"the shock is one order of several fills ({shock_fills.sum()})", shock_fills.sum() > 1)
+    for name in ("mid", "spread", "bid_size", "ask_size"):
+        values = seg[name][shock_fills]
+        check(f"all its fills get the {name} from before its first fill", np.all(values == values[0]))
+    first_fill = np.flatnonzero(shock_fills)[0]
+    check("which is the quote the recorder saw before that fill",
+          seg["spread"][first_fill] == r.trade_spreads[keep][first_fill]
+          and seg["bid_size"][first_fill] == r.trade_bid_sizes[keep][first_fill])
+    single = ~shock_fills
+    check("the other trades (one fill each) keep their own quote",
+          np.array_equal(seg["spread"][single], r.trade_spreads[keep][single], equal_nan=True)
+          and np.array_equal(seg["ask_size"][single], r.trade_ask_sizes[keep][single]))
+    spread_now = r.trade_spreads[keep]
+    spread_step_before = (r.best_ask_series - r.best_bid_series)[r.trade_steps[keep] - 1]
+    check("and that quote is not the one at the end of the step before",
+          np.mean(spread_now == spread_step_before) < 0.5)
 
 
 def test_runs_are_unchanged_by_d47():
