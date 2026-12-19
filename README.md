@@ -341,6 +341,19 @@ sbatch cluster/volatility_splitting_sweep.slurm
 python -m experiments.volatility_splitting_sweep collect
 ```
 
+### Queue dynamics
+
+How the queues at the best prices change, measured the same way in the E-mini and the model
+(`analysis/queue_dynamics.py`; `docs/queue_dynamics/decisions.md`, D50): every timestamp is one
+batch, and each batch's change in a best queue is split into trades and net limit orders or
+cancellations. The `emini` command saves sums only, never rows of the data:
+
+```
+python -m experiments.queue_dynamics emini PATH_TO_CSV
+sbatch cluster/queue_dynamics.slurm
+python -m experiments.queue_dynamics collect
+```
+
 ### Value trader sweep
 
 Tries 48 combinations of value trader settings (share of takers, amount of news, mean error), plus a control

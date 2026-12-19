@@ -71,6 +71,24 @@ class Trade:
     aggressor_order_id: Optional[int] = None   # the incoming order; the fills of one order share it (D49)
 
 
+@dataclass(slots=True)
+class BookEvent:
+    """One event of the book, reported to on_event after the book has changed (D50):
+        "limit"    a limit order: `quantity` units at `price`, of which `rested` now rest in the book
+                   (the rest traded at once, reported trade by trade through on_trade)
+        "market"   a market order of `quantity` units, of which `traded` traded
+        "cancel"   a resting order taken out whole: `quantity` units at `price`
+    """
+    kind: str
+    side: Side
+    price: Optional[int]
+    quantity: int
+    order_id: int
+    timestamp: int
+    rested: int = 0
+    traded: int = 0
+
+
 @dataclass
 class MatchResult:
     """Outcome of an incoming order, and how much of it did not trade (for a limit order, the part
@@ -176,13 +194,17 @@ class OrderBook:
     and the records shared by both sides (order ids, the trade count and the optional trade log).
     """
 
-    def __init__(self, keep_trades: bool = True, on_trade: Optional[Callable[[Trade], None]] = None) -> None:
+    def __init__(self, keep_trades: bool = True, on_trade: Optional[Callable[[Trade], None]] = None,
+                 on_event: Optional[Callable[[BookEvent], None]] = None) -> None:
         """
         keep_trades=False stops the book storing a Trade object per trade (self.trades stays empty;
         self.n_trades still counts them). A 10^6-step run executes millions of trades, so long runs
         that don't need the full record should turn this off.
         on_trade, if given, is called with every trade (a Trade) as it happens, before the book is
         changed by that trade, so anything it reads from the book is the state just before the trade.
+        on_event, if given, is called once at the end of every limit order, market order and
+        cancellation (a BookEvent), after the book has changed, so anything it reads is the state just
+        after the event (D50). Neither uses random numbers, so neither changes a run.
         """
         self._sides: Dict[Side, BookSide] = {Side.BID: BookSide(Side.BID), Side.ASK: BookSide(Side.ASK)}
         # The price levels of each side, under shorter names. These are the same dict objects as in
@@ -203,6 +225,7 @@ class OrderBook:
         self.volume_traded = 0       # units traded (equal to n_trades while every order is one unit)
         self._keep_trades = keep_trades
         self._on_trade = on_trade
+        self._on_event = on_event
 
     def _next_order_id(self) -> int:
         return next(self._id_counter)
@@ -288,6 +311,9 @@ class OrderBook:
         )
         if match.remaining > 0:
             self._rest_order(Order(order_id, side, price, timestamp, agent_id, quantity=match.remaining))
+        if self._on_event is not None:
+            self._on_event(BookEvent("limit", side, price, quantity, order_id, timestamp,
+                                     rested=match.remaining, traded=quantity - match.remaining))
         return order_id
 
     def submit_market_order(
@@ -312,6 +338,9 @@ class OrderBook:
             side=side, price=None, timestamp=timestamp,
             agent_id=agent_id, order_id=order_id, is_market_order=True, quantity=quantity,
         )
+        if self._on_event is not None:
+            self._on_event(BookEvent("market", side, None, quantity, order_id, timestamp,
+                                     traded=quantity - match.remaining))
         return match.result, order_id
 
     def _rest_order(self, order: Order) -> None:
@@ -439,6 +468,8 @@ class OrderBook:
         if order is None:
             return False
         self._sides[order.side].remove(order)
+        if self._on_event is not None:
+            self._on_event(BookEvent("cancel", order.side, order.price, order.quantity, order_id, order.timestamp))
         return True
 
     def sample_resting_order_ids(self, k: int, rng) -> List[int]:

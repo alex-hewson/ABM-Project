@@ -16,6 +16,8 @@ is measured over time.
     TrendAgent         each momentum order's predicted price move; read by the momentum traders
     EventRecorder      every trade, as it happens: its step, price and the mid-price just before it
     EventSummariser    summaries of the trade prices over blocks of steps, from the recorder's log
+    QuoteTape          the trade and best-quote rows of every book event, measured in timestamp
+                       batches by analysis/queue_dynamics.py, as for the E-mini (D50)
 
 At the end of a step they observe in this order: event recorder, queue agent, mid-price agent,
 volatility agent, trend agent, event summariser, so each reads up-to-date measures.
@@ -29,7 +31,8 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from abm.orderbook import OrderBook, Side, Trade
+from abm.orderbook import BookEvent, OrderBook, Side, Trade
+from analysis.queue_dynamics import QueueMeter, RowBatcher
 
 if TYPE_CHECKING:                       # only for type hints: abm.agents.volatility_provider imports the agents
     from abm.agents.volatility_provider import VolatilitySettings
@@ -343,3 +346,77 @@ class EventSummariser:
             self.summaries["median"][b] = sorted(prices)[len(prices) // 2]
             self.summaries["mean"][b] = sum(prices) / len(prices)
         self._prices = []
+
+
+class QuoteTape:
+    """The model's tape of trades and best quotes, as in the E-mini file, measured as it is written
+    (docs/queue_dynamics/decisions.md, D50).
+
+    Every limit order, market order and cancellation is one event with its own timestamp (a counter of
+    events); every fill of a market order is a trade row with its order's timestamp; after every event
+    that changes the best bid, the best ask or the units at either, a quote row. The rows go straight to
+    one RowBatcher and QueueMeter (analysis/queue_dynamics.py) per entry of `groups`: with a group of k,
+    the timestamp is the event counter // k, so k events make one batch (the grouping check of D50).
+    Nothing is kept but the meters' sums.
+
+    It starts at step start_step (so the first steps of a run can be left out). With keep_truth it also
+    keeps every event with the quote just before it, for checking the batch method against the
+    events themselves. It uses no random numbers, so it does not change a run."""
+
+    def __init__(self, groups: Sequence[int] = (1,), start_step: int = 0, keep_truth: bool = False):
+        if not groups or any(k < 1 for k in groups):
+            raise ValueError("every group must be at least 1 event")
+        self.groups = list(groups)
+        self.start_step = start_step
+        self.meters = {k: QueueMeter(unit=1.0, keep_log=keep_truth and k == 1) for k in self.groups}
+        self.batchers = {k: RowBatcher(self.meters[k]) for k in self.groups}
+        self.book: Optional[OrderBook] = None
+        self.active = False
+        self.n_events = 0
+        self.last_quote = None
+        self.keep_truth = keep_truth
+        self.events: List[tuple] = []        # with keep_truth: (timestamp, BookEvent, quote before it)
+        self.fills: List[tuple] = []         # with keep_truth: (timestamp, price, size, aggressor side)
+
+    def _quote(self):
+        book = self.book
+        bid, ask = book.best_bid(), book.best_ask()
+        nan = float("nan")
+        return (nan if bid is None else float(bid), 0.0 if bid is None else float(book.depth_at(Side.BID, bid)),
+                nan if ask is None else float(ask), 0.0 if ask is None else float(book.depth_at(Side.ASK, ask)))
+
+    def begin_step(self, step: int) -> None:
+        if not self.active and step >= self.start_step:
+            self.active = True
+            self.last_quote = self._quote()
+            for batcher in self.batchers.values():
+                batcher.set_state(self.last_quote)
+
+    def on_trade(self, trade: Trade) -> None:
+        if not self.active:
+            return
+        for k, batcher in self.batchers.items():
+            batcher.trade(self.n_events // k, float(trade.price), float(trade.quantity))
+        if self.keep_truth:
+            self.fills.append((self.n_events, trade.price, trade.quantity, trade.aggressor_side.value))
+
+    def on_event(self, event: BookEvent) -> None:
+        if not self.active:
+            return
+        quote = self._quote()
+        if self.keep_truth:
+            self.events.append((self.n_events, event, self.last_quote))
+        if quote != self.last_quote:
+            for k, batcher in self.batchers.items():
+                batcher.quote(self.n_events // k, quote)
+            self.last_quote = quote
+        self.n_events += 1
+
+    def observe(self, book: OrderBook, step: int) -> None:
+        pass                                 # it measures event by event, not at the end of a step
+
+    def summaries(self) -> Dict[int, dict]:
+        """The meters' sums, one per group, after handing over the last batch."""
+        for batcher in self.batchers.values():
+            batcher.flush()
+        return {k: m.summary() for k, m in self.meters.items()}

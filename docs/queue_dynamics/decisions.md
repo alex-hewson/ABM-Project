@@ -64,7 +64,7 @@ carry on from there, so every D number stays unique.
     - T = the units traded at that price in the batch (market orders hitting that queue);
     - N = ΔV + T, the net new orders: N > 0 is net limit orders, N < 0 net cancellations.
   - If the best price on that side changes in the batch, the batch is a **price move** on that side
-    (below), and ΔV, T and N are not defined for it.
+    (below), and ΔV, T and N are not defined for it. (Changed while building: see "Two changes" below.)
   - A batch with no quote row and no trade at that side's best price does not touch that side.
 - **Decided: the units of V.** V, ΔV, T and N are divided by the median trade size: 2 contracts in
   the E-mini (so its median best queue of 172 contracts is 86 trade sizes), 1 unit in the model. Both
@@ -107,12 +107,64 @@ carry on from there, so every D number stays unique.
     changes: a check of the method against a known answer, which the E-mini cannot give.
   - The model's events are not combined the way the E-mini's quote rows are. To see what combining
     does to the measures, the model's events are also grouped into batches of several events (about
-    3 quote rows per trade, as in the E-mini) and measured again.
+    3 quote rows per trade, as in the E-mini) and measured again. (Changed while building: see "Two
+    changes" below.)
   - This needs the book to report every event, not only trades (D49 leaves this to D50), through the
     event recorder (D47).
 - **What it cannot measure:** individual limit orders and cancellations in the E-mini (only net
   changes per timestamp); hidden or implied orders, which can make trades look larger than the queue
   shown; anything away from the best prices.
-- **Which model setups:** **[Open]**, to be agreed before running. The two closest so far: fixed
-  depth at λ₀ = 7 and Bouchaud et al. placement with crossing orders drawn again (D45, the E-mini's
-  quotes but a nearly frozen price), both with the splitting takers of D42.
+- **Decided: two model setups,** one with shallow and one with deep queues at the best price, both
+  with the splitting takers of D42 (α = 1.6, N = 1, f = 0.85, q(t) off):
+  - fixed-depth providers at λ₀ = 7 (median queue about 26 units, mid-price moves on about 6% of
+    trades; D45, D46);
+  - Bouchaud et al. placement with crossing orders drawn again (D45: the E-mini's spread, a queue of
+    about 68 units, mid-price moves on 0.14% of trades).
+- **Decided: the grouping check is kept.**
+- **Two changes while building (19 December 2026):**
+  1. **A queue that empties counts in the shares.** As first written, a batch in which a side's best
+     price changes was left out of π_M, π_L and π_C. But a market order that takes the last of a queue
+     moves the price, so the shares would have missed exactly the batches in which takers finish off a
+     thin queue (in a preview, π_M was 0 for queues of one unit). **Decided:** when a queue empties (the
+     best bid falls or the best ask rises), the old queue went from V to 0, so ΔV = −V, T = the units
+     traded at the old price, and N = ΔV + T (the part of the queue cancelled rather than traded). It
+     counts in π_M, π_L, π_C and in the units per trade, and a new share π_E(V) gives how often a batch
+     that touches a queue of size V empties it. F(V) and D(V) keep only the batches at an unchanged best
+     price, as Garèche et al., who treat price moves apart. When a better price opens inside the spread
+     the old queue is no longer the best, and it is not counted.
+  2. **The groups are 3 and 10 events, not "about 3 quote rows per trade".** In a preview (fixed
+     depth, λ₀ = 7, the paper's takers, 2,500 steps measured) the model makes about 10 events per
+     trade, but only about 2 of them change the best quotes, against about 3 quote rows per trade in
+     the E-mini. Grouping only lowers the model's number, so it cannot be matched to the E-mini's.
+     **Decided:** groups of 3 and 10 events, to show how much combining events bends each measure.
+     That the E-mini has more best-quote changes per trade than the model, even before combining, is
+     itself a result of D50.
+- **Implementation:**
+  - The book reports every limit order, market order and cancellation, after it has changed, to an
+    `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).
+  - `analysis/queue_dynamics.py`: `RowBatcher` turns rows of trades and quotes into one batch per
+    timestamp; `QueueMeter` adds up the measures in plain sums, which can be added over runs and days
+    (`combine`); `measures` works out the shares, F, D and the rest at the end. Bins with fewer than
+    50 batches are left empty.
+  - `QuoteTape` (`abm/measurement_agents.py`), a measurement agent: it writes the model's trade and
+    quote rows event by event and feeds them straight to one batcher per group of events, so no rows
+    are kept. `run_simulation(queue_tape=...)` switches it on; its sums are in
+    `result.queue_dynamics`. It uses no random numbers.
+  - `experiments/queue_dynamics.py`: `emini PATH` (sums only, in `results/queue_dynamics/emini_queue.pkl`),
+    `run` for the two model setups (`cluster/queue_dynamics.slurm`, jobs 0–1), and `collect` (tables,
+    and figures `queue_dynamics.png` with the groups and `queue_dynamics_events.png` without).
+  - In the E-mini, quote rows earlier on a day set the quote in force when the session starts; each day
+    starts afresh.
+- **Checked** (`tests/test_queue_dynamics.py`, 19 December 2026):
+  - A made-up stream with known answers: the shares, F and D, the queue before and after emptying,
+    the refill, the imbalance before each mid-price move and the units per trade.
+  - Shuffling the rows within each timestamp gives exactly the same sums.
+  - **The model's rows give back its true events exactly:** for every event that changes a best queue
+    without moving its price, (ΔV, T, N) from the rows equals what the event's kind, side, price and
+    size say, for both setups (1,946 and 2,837 changes in short runs).
+  - A run with the tape is identical to one without it (the D47 fingerprint, which now leaves out the
+    new field `queue_dynamics`).
+  - The `emini` command on a made-up file: the session hours, the days, a new day starting afresh, a
+    trade without a size left out, and sizes in units of 2 contracts.
+  - The tests of the book, the measurement agents, the simulation, the step loop, placement, order
+    splitting and the E-mini loader still pass.

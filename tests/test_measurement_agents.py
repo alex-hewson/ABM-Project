@@ -211,7 +211,8 @@ def _as_plain(v):
 # Fields added to SimulationResult after the fingerprints were taken. They record more about the same
 # run, so they are left out: the fingerprint still covers every field that existed before.
 ADDED_FIELDS = {"trade_sizes", "trade_sides", "trade_orders", "trade_spreads", "trade_bid_sizes",
-                "trade_ask_sizes"}      # D49
+                "trade_ask_sizes",      # D49
+                "queue_dynamics"}       # D50
 
 
 def whole_run_fingerprint(r) -> str:

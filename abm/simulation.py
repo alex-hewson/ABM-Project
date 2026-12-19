@@ -51,7 +51,7 @@ from abm.buy_probability import SideProbability
 from abm.agents.order_splitting import HiddenOrders, SplittingSettings, SplittingTaker
 from abm.agents.placement import DistanceSampler, PlacementCounts, PlacementSettings, PlacingProvider
 from abm.agents.volatility_provider import VolatilityProvider, VolatilitySettings
-from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, TrendAgent,
+from abm.measurement_agents import (EventRecorder, EventSummariser, MidPriceAgent, QueueAgent, QuoteTape, TrendAgent,
                                     VolatilityAgent)
 from abm.step_processes import (SHOCK_AGENT_ID, POISSON_AGENT_ID, Eq4Depth, MomentumChances, News,  # noqa: F401
                                 PoissonTrader, ShockOrder, StepProcess, TakerFlow, TrueValue, VolatilityDepth)
@@ -156,6 +156,9 @@ class SimulationResult:
     # provider orders were placed, how many distances were drawn again, and how many orders crossed
     # the spread and traded at once (D45).
     placement_counts: Dict[str, int] = field(default_factory=dict)
+    # Queue dynamics (filled only if run_simulation was given a queue_tape): the sums of the quote
+    # tape's meters, one per group of events (D50; see analysis/queue_dynamics.py).
+    queue_dynamics: Dict[int, dict] = field(default_factory=dict)
     # Momentum traders (filled only if run_simulation had n_momentum_traders above 0): for each order of
     # trader present, the price move it predicted in each step (0 until the window has filled).
     trend_series: Dict[int, np.ndarray] = field(default_factory=dict)
@@ -235,6 +238,7 @@ def run_simulation(
     momentum_scale: float = 1.0,
     splitting: Optional[SplittingSettings] = None,
     placement: Optional[PlacementSettings] = None,
+    queue_tape: Optional[QuoteTape] = None,
 ) -> SimulationResult:
     """
     Run the base Preis et al. model for n_steps, after a pre-opening
@@ -359,6 +363,11 @@ def run_simulation(
     cross the spread are drawn again (placement.crossing = "redraw") or trade at once ("allow"). The
     counts of orders placed, drawn again and crossed are returned in result.placement_counts. It needs
     the paper's unit providers (no provider_mix) and cannot be combined with Eq. 4 or volatility.
+
+    queue_tape (a QuoteTape, abm/measurement_agents.py; docs/queue_dynamics/decisions.md, D50) writes
+    the run's trade and best-quote rows, event by event, and measures the queues at the best prices from
+    them as for the E-mini. Its sums are returned in result.queue_dynamics. It uses no random numbers,
+    so the run is unchanged. Pass a fresh one per run.
     """
     if method not in ("fast", "agents"):
         raise ValueError(f"method must be 'fast' or 'agents', got {method!r}")
@@ -414,9 +423,19 @@ def run_simulation(
     # --- Measurement agents (D47). The event recorder listens to the book's trades as they happen; the
     # others observe at the end of each step. None of them uses random numbers.
     recorder = EventRecorder(keep_log=record_trades) if (record_trade_prices or record_trades) else None
-    book = OrderBook(keep_trades=keep_trades, on_trade=recorder.on_trade if recorder is not None else None)
+    trade_listeners = [a.on_trade for a in (recorder, queue_tape) if a is not None]
+    if len(trade_listeners) > 1:
+        def on_trade(trade):
+            for listener in trade_listeners:
+                listener(trade)
+    else:
+        on_trade = trade_listeners[0] if trade_listeners else None
+    book = OrderBook(keep_trades=keep_trades, on_trade=on_trade,
+                     on_event=queue_tape.on_event if queue_tape is not None else None)
     if recorder is not None:
         recorder.book = book
+    if queue_tape is not None:
+        queue_tape.book = book
     queue_agent = QueueAgent(n_steps, record_sides=record_sides, snapshot_from=depth_record_from,
                              snapshot_every=depth_record_every)
     mid_agent = MidPriceAgent()
@@ -530,6 +549,8 @@ def run_simulation(
         step = t - pre_opening_steps
         if recorder is not None:
             recorder.begin_step(step)
+        if queue_tape is not None:
+            queue_tape.begin_step(step)
         conditions = Conditions(start_price=p0)
         for process in processes:               # 0. What the trading agents are told this step
             process.start_of_step(conditions, book, step)
@@ -578,6 +599,7 @@ def run_simulation(
         poisson_unfilled=np.array(poisson.unfilled if poisson is not None else [], dtype=int),
         hidden_order_sizes=np.array(hidden.sizes if hidden is not None else [], dtype=np.int64),
         placement_counts=vars(placement_counts).copy() if placement_counts is not None else {},
+        queue_dynamics=queue_tape.summaries() if queue_tape is not None else {},
         value_shifts=np.array([v.shift for v in value_traders]),
         trend_series=trend_agent.series_in_force() if trend_agent is not None else {},
     )
