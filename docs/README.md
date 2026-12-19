@@ -13,6 +13,7 @@
 | [`providers/decisions.md`](providers/decisions.md) | Decisions D45 on: where the liquidity providers place their orders |
 | [`measurement_agents/decisions.md`](measurement_agents/decisions.md) | Decisions D47 on: every measure in the model as an agent of its own, and the quote recorded with each trade (D49) |
 | [`simulation/decisions.md`](simulation/decisions.md) | Decisions D48 on: how the simulation loop is laid out (one way for every trading agent to act, the step processes) |
+| [`queue_dynamics/decisions.md`](queue_dynamics/decisions.md) | Decisions D50 on: how the queues at the best prices change, in the E-mini and the model, and the agents' response to them |
 | [`validation/`](validation/README.md) | The checks and numbers behind the decisions, and the comparison with the paper, one file per part. Section numbers run across the files; its `README.md` lists which file holds each |
 | [`figures/`](figures/) | The reproduced Figs. 2–4 shown in the main README |
 

@@ -1,0 +1,118 @@
+# Decisions: queue dynamics
+
+Decisions for the part of the project that measures how the queues at the best prices change, in the
+E-mini and in the model, and then gives the agents a response to them (branch `queue-dynamics`).
+Earlier decisions are in `docs/decisions.md` (D1–D37), `docs/volatility_provider/decisions.md`
+(D38–D40, D46), `docs/takers/decisions.md` (D41–D44), `docs/providers/decisions.md` (D45),
+`docs/measurement_agents/decisions.md` (D47, D49) and `docs/simulation/decisions.md` (D48); numbers
+carry on from there, so every D number stays unique.
+
+**[Assumed]** = own choice · **[Checked]** = verified against theory or tests · **[Open]** = not yet decided.
+
+---
+
+**D50. Measure the dynamics of the queues at the best prices, in the E-mini and the model. [Assumed]**
+- **Why.**
+  - The model's price either freezes or flickers. With deep queues at the best price (Bouchaud et al.
+    placement, D45; small λ₀, D40) the queues almost never empty and the mid-price moves on 0.14% of
+    trades or fewer, against 2.35% in the E-mini. With shallow queues the spread opens and closes by
+    half a tick (D44). How real queues at the best price empty is the open question of D40 and D45.
+  - In the model every resting order is cancelled with the same chance per step wherever it sits, and
+    the takers trade the same way whatever the book looks like: no agent responds to the queues.
+  - At the supervisor meeting of December 2026: "there must be an algorithmic response to changing
+    conditions, can we figure out the algorithm", and as few assumptions as possible, as closed a
+    system as possible. The aim here is to measure that response in the E-mini, so that the agents'
+    response (D51) comes from data rather than from a chosen rule.
+- **What the literature measures** (D45 has the details):
+  - Huang, Lehalle and Rosenbaum (2015), France Telecom: the rates at the best queue of new limit
+    orders, cancellations and market orders as functions of the queue's size. Limit orders arrive at
+    about the same rate whatever the size; cancellations rise with the size, then level off; market
+    orders become more frequent as the queue gets smaller.
+  - Garèche, Disdier, Kockelkoren and Bouchaud (2013), NASDAQ, from best quotes alone: the mean and
+    the spread of the change in the queue's size per event, as functions of its size. Queues drift
+    back towards a typical size, and large queues swing far more than small ones.
+  - Cont and de Larrard (2013): with orders arriving at about the rate they leave, the time until a
+    queue empties depends on the two queue sizes and the rate of events; after a price move the new
+    queues are drawn from a fixed distribution.
+  - Eisler, Bouchaud and Kockelkoren (2012), large-tick NASDAQ shares: about 15–20 new limit orders
+    and cancellations at the best prices for each market order. In the model the estimate is about
+    1.5 (D45).
+- **Decided: this decision only measures.** No agent changes. The agents' response comes in D51, so
+  that a change in the results can be put down either to the measuring or to the new behaviour.
+- **What the E-mini file allows** (`inspect` output, December 2026; whole file unless stated):
+  - One contract, timestamps to the nanosecond, no row earlier than the row before; quote rows always
+    have all four fields.
+  - 9.6 million quote rows and 3.2 million trade rows. 66% of trades share their timestamp with the
+    trade before (later fills of one order), which leaves about 1.1 million market orders: about 3
+    quote rows per trade and about 9 per market order. Eisler et al. count 15–20 limit orders and
+    cancellations per market order, so the quote rows combine several events, or events happen away
+    from the best prices. **Only net changes of the queue can be measured,** not the individual
+    limit orders and cancellations.
+  - 23% of trades have a last quote with their own timestamp, so the file does not show whether that
+    quote came before or after the trade. The trade's side is the same by either quote for 97.6% of
+    first fills and 95.5% of later fills, so the trade-sign statistics are safe, but a change in the
+    queue at that timestamp could be read wrongly if the rows were taken in file order.
+  - Of first fills, 3.4% lie outside the last earlier quote; of later fills, 11.7%, as expected when a
+    large order eats through the best price into the next.
+  - Locked or crossed quote rows: 0.3%; trades without a size: 0.3%.
+- **Decided: every timestamp is one batch.** All rows with the same timestamp are taken together, so
+  the order of the rows within it does not matter. For each batch and each side (bid and ask):
+  - V = the units at the best price on that side in the last quote before the batch, and V′ = the
+    units at that side's best price in the last quote of the batch.
+  - If the best price on that side is the same before and after the batch:
+    - ΔV = V′ − V, the change in the queue;
+    - T = the units traded at that price in the batch (market orders hitting that queue);
+    - N = ΔV + T, the net new orders: N > 0 is net limit orders, N < 0 net cancellations.
+  - If the best price on that side changes in the batch, the batch is a **price move** on that side
+    (below), and ΔV, T and N are not defined for it.
+  - A batch with no quote row and no trade at that side's best price does not touch that side.
+- **Decided: the units of V.** V, ΔV, T and N are divided by the median trade size: 2 contracts in
+  the E-mini (so its median best queue of 172 contracts is 86 trade sizes), 1 unit in the model. Both
+  markets are then compared as how many typical trades the queue can absorb. The E-mini's V runs
+  from under 1 to about 4,500 trade sizes, so V is grouped in log-spaced bins (each bin twice the
+  size of the one before). Contracts are reported as well.
+- **Decided: what is measured, as a function of V** (the queue's own size only; the opposite queue
+  only for price moves):
+  - **The mix of what happens to the queue** (no clock needed). Of the batches that touch a side with
+    queue V: the share with a market order at that price (T > 0), π_M(V); with net limit orders
+    (N > 0), π_L(V); with net cancellations (N < 0), π_C(V). A batch can count in two of them (for
+    example a market order and net new orders), so they need not add up to 1; the share with both is
+    reported.
+  - **The drift and the swing of the queue** (Garèche et al.): F(V) = ⟨ΔV | V⟩ and
+    D(V) = ½⟨ΔV² | V⟩ per batch, and F split into its parts: ⟨N | V⟩ and −⟨T | V⟩. F > 0 at small V and
+    F < 0 at large V means queues drift back towards a typical size; D(V) says how fast a queue of
+    size V can reach zero.
+  - **How busy the queue is:** batches touching the best queues per trade, and the share of the
+    queue V traded and cancelled per trade (⟨T⟩ and ⟨N⟩ per trade). Per trade, since the model has
+    steps and the E-mini seconds, as for all the earlier statistics.
+- **Decided: what is measured at price moves.** A price move on a side is either the queue there
+  emptying (the best bid falls or the best ask rises) or a new better price opening inside the spread
+  (the best bid rises or the best ask falls). For each:
+  - the queues on both sides just before it (V_bid, V_ask) and the new best queue just after it;
+  - the chance that the next move of the mid-price is up, given the imbalance
+    I = (V_bid − V_ask)/(V_bid + V_ask) before the batch, in bins of I;
+  - when a queue empties, the chance that the next change of that side's best price takes it back to
+    the old price (the queue refilled, as Garèche et al.'s π₊; in the E-mini a refill within one
+    timestamp is not seen at all).
+- **Decided: which data.** The same days and hours as `stats` (5 and 7 May 2010, 13:30–20:15 UTC).
+  Batches with a locked or crossed quote, or with a trade without a size, are left out. Only the
+  statistics are saved, never rows of the data.
+- **Decided: the model goes through the same code.**
+  - The model writes out the same two kinds of row as the E-mini file: a trade row for every fill,
+    and a quote row (best bid and ask and the units at each) after every event that changes them. Its
+    timestamp is a counter of events: every new limit order, every cancellation and every market order
+    is one event, and all fills of one market order share its timestamp, as in the E-mini.
+  - The model also keeps its true events (each limit order and cancellation at the best price, with
+    its size). Read through the batch method, the model's rows must give back exactly its true net
+    changes: a check of the method against a known answer, which the E-mini cannot give.
+  - The model's events are not combined the way the E-mini's quote rows are. To see what combining
+    does to the measures, the model's events are also grouped into batches of several events (about
+    3 quote rows per trade, as in the E-mini) and measured again.
+  - This needs the book to report every event, not only trades (D49 leaves this to D50), through the
+    event recorder (D47).
+- **What it cannot measure:** individual limit orders and cancellations in the E-mini (only net
+  changes per timestamp); hidden or implied orders, which can make trades look larger than the queue
+  shown; anything away from the best prices.
+- **Which model setups:** **[Open]**, to be agreed before running. The two closest so far: fixed
+  depth at λ₀ = 7 and Bouchaud et al. placement with crossing orders drawn again (D45, the E-mini's
+  quotes but a nearly frozen price), both with the splitting takers of D42.
