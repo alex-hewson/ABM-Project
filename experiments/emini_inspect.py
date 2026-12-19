@@ -6,7 +6,15 @@ order sweeping several prices), spreads and the depth at the best prices, how th
 hours of the day, and how each trade sits against the quote in force before it. Its output settled how
 the data is compared with the model (docs/decisions.md, D37).
 
-    python -m experiments.emini inspect PATH_TO_CSV
+For the trades in the days and hours that `stats` uses, a breakdown tests whether the quote in force is
+really from before the trade: a quote with the trade's own timestamp may be the one the trade caused.
+Each trade is split by whether it is the first trade at its timestamp (first fill) or not (later fill),
+and by whether its last quote has the same timestamp or an earlier one. Its place against that quote
+(below the bid, at the bid, inside, at the ask, above the ask) is counted. For trades whose last quote
+has the same timestamp, the place and the side (buy above the mid, sell below) are also counted against
+the last quote with an earlier timestamp.
+
+    python -m experiments.emini inspect PATH_TO_CSV [--days 2010-05-05 2010-05-07] [--session 13:30 20:15]
 """
 
 from __future__ import annotations
@@ -20,7 +28,51 @@ import numpy as np
 import pandas as pd
 
 from experiments import emini
-from experiments.emini import NUMERIC, QUOTE_TIME, quotes_in_force, read_chunks
+from experiments.emini import DAYS, NUMERIC, QUOTE_FIELDS, QUOTE_TIME, SESSION, quotes_in_force, read_chunks
+
+POSITIONS = ("below bid", "at bid", "inside", "at ask", "above ask", "crossed", "no quote")
+SIDES = ("buy", "sell", "at mid", "no quote")
+FILLS = ("first fill", "later fill")
+TIMINGS = ("quote earlier", "quote same time")
+
+
+def position(price: np.ndarray, bid: np.ndarray, ask: np.ndarray) -> np.ndarray:
+    """Where each trade price sits against a quote, as an index into POSITIONS. A quote with the ask at
+    or below the bid is "crossed"; a missing bid or ask is "no quote"."""
+    below_bid, above_ask = np.round(price - bid, 6), np.round(price - ask, 6)
+    return np.select([~(np.isfinite(bid) & np.isfinite(ask)), np.round(ask - bid, 6) <= 0,
+                      below_bid < 0, below_bid == 0, above_ask < 0, above_ask == 0],
+                     [6, 5, 0, 1, 2, 3], default=4)
+
+
+def side(price: np.ndarray, bid: np.ndarray, ask: np.ndarray) -> np.ndarray:
+    """The side of each trade by a quote, as an index into SIDES: buy above the mid-price, sell below,
+    unknown at the mid (the rule of analysis/stylised.py)."""
+    from_mid = np.round(price - (bid + ask) / 2, 6)
+    return np.select([~(np.isfinite(bid) & np.isfinite(ask)), from_mid > 0, from_mid < 0], [3, 0, 1], default=2)
+
+
+def quotes_before_timestamp(chunk: pd.DataFrame, filled: pd.DataFrame, carried: dict) -> pd.DataFrame:
+    """For every row, the quote of its contract in force at the end of the last timestamp before the
+    row's own: quotes with the row's own timestamp are left out. filled is quotes_in_force for the chunk.
+
+    carried holds, per contract, (the quote in force before the last timestamp seen, the quote in force
+    at the end, that timestamp); it is updated here, so a timestamp that spans two chunks is handled."""
+    out = pd.DataFrame(np.nan, index=chunk.index, columns=QUOTE_FIELDS)
+    stamps = chunk["Date-Time"].astype("string").fillna("").to_numpy(dtype=object)
+    values = filled[QUOTE_FIELDS].to_numpy(dtype=float)
+    nothing = np.full(len(QUOTE_FIELDS), np.nan)
+    for ric, rows in chunk.groupby("#RIC", sort=False).indices.items():
+        before, end, last_stamp = carried.get(ric, (nothing, nothing, "\0none"))
+        # Two rows in front: the carried quote before the last timestamp, and the carried quote at its end.
+        s = np.concatenate([["\0before", last_stamp], stamps[rows]])
+        v = np.vstack([before, end, values[rows]])
+        new_stamp = np.ones(len(s), dtype=bool)
+        new_stamp[1:] = s[1:] != s[:-1]
+        first_of_stamp = np.maximum.accumulate(np.where(new_stamp, np.arange(len(s)), 0))
+        out.iloc[rows] = v[first_of_stamp[2:] - 1]
+        carried[ric] = (v[first_of_stamp[-1] - 1], v[-1], s[-1])
+    return out
 
 
 def timestamp_pattern(text: str) -> str:
@@ -30,9 +82,10 @@ def timestamp_pattern(text: str) -> str:
 
 
 class Summary:
-    """Running totals over the chunks of the file."""
+    """Running totals over the chunks of the file. days and session choose the trades of the breakdown."""
 
-    def __init__(self):
+    def __init__(self, days=DAYS, session=SESSION):
+        self.days_used, self.session = tuple(days), tuple(session)
         self.rows = 0
         self.by_ric = Counter()
         self.by_type = Counter()
@@ -59,6 +112,11 @@ class Summary:
         self.trades_no_quote = 0          # trades before any quote of their contract
         self.trades_quote_same_time = 0   # trades whose quote in force has the trade's own timestamp
         self.trades_outside_quote = 0     # trades priced below the bid or above the ask in force
+        self.carried_earlier = {}         # per contract: see quotes_before_timestamp
+        self.session_trades = 0                  # trades in the breakdown
+        self.by_last_quote = Counter()           # (fill, timing, position against the last quote)
+        self.by_earlier_quote = Counter()        # same-time trades: (fill, position against the earlier quote)
+        self.sides = Counter()                   # same-time trades: (fill, side by last quote, side by earlier)
 
     def add(self, chunk: pd.DataFrame) -> None:
         self.rows += len(chunk)
@@ -90,19 +148,24 @@ class Summary:
         trades = chunk[chunk["Type"] == "Trade"].dropna(subset=["Price"])
         self.prices.update(np.round(trades["Price"].to_numpy(), 6))
         self.volumes.append(trades["Volume"].dropna().to_numpy())
+        first_fill = pd.Series(True, index=trades.index)     # the first trade of its contract at its timestamp
         for ric, group in trades.groupby("#RIC", sort=False):
             stamp, price = group["Date-Time"].astype(str).to_numpy(), group["Price"].to_numpy()
             previous = self.last_trade.get(ric)
             if previous is not None:
                 stamp, price = np.concatenate([[previous[0]], stamp]), np.concatenate([[previous[1]], price])
-            self.same_time_trades += int((stamp[1:] == stamp[:-1]).sum())
+            new = stamp[1:] != stamp[:-1]
+            first_fill[group.index] = new if previous is not None else np.concatenate([[True], new])
+            self.same_time_trades += int((~new).sum())
             self.trade_steps.update(np.round(np.abs(np.diff(price)), 6))
             self.last_trade[ric] = (stamp[-1], price[-1])
 
         # How each trade sits against the quote in force before it. A quote with the trade's own
         # timestamp may have been caused by the trade (rows of one timestamp may be in any order), and a
         # trade priced outside the quote means the quote is stale or out of order.
-        q = quotes_in_force(chunk, self.carried_quotes).loc[trades.index]
+        filled = quotes_in_force(chunk, self.carried_quotes)
+        earlier = quotes_before_timestamp(chunk, filled, self.carried_earlier).loc[trades.index]
+        q = filled.loc[trades.index]
         bid, ask, price = q["Bid Price"].to_numpy(), q["Ask Price"].to_numpy(), trades["Price"].to_numpy()
         known = np.isfinite(bid) & np.isfinite(ask)
         self.priced_trades += len(trades)
@@ -110,6 +173,21 @@ class Summary:
         same_time = q[QUOTE_TIME].astype("string").eq(trades["Date-Time"].astype("string")).fillna(False)
         self.trades_quote_same_time += int(same_time.sum())
         self.trades_outside_quote += int((known & ((np.round(price - bid, 6) < 0) | (np.round(price - ask, 6) > 0))).sum())
+
+        # The breakdown, for the trades in the days and hours that stats uses.
+        trade_times = times.loc[trades.index]
+        clock = trade_times.dt.strftime("%H:%M")
+        used = (trade_times.dt.strftime("%Y-%m-%d").isin(self.days_used)
+                & (clock >= self.session[0]) & (clock < self.session[1])).to_numpy()
+        fill = np.where(first_fill.to_numpy(), 0, 1)[used]
+        timing = same_time.to_numpy(dtype=bool)[used].astype(int)
+        p, b, a = price[used], bid[used], ask[used]
+        eb, ea = earlier["Bid Price"].to_numpy()[used], earlier["Ask Price"].to_numpy()[used]
+        self.session_trades += int(used.sum())
+        self.by_last_quote.update(zip(fill, timing, position(p, b, a)))
+        st = timing == 1
+        self.by_earlier_quote.update(zip(fill[st], position(p[st], eb[st], ea[st])))
+        self.sides.update(zip(fill[st], side(p[st], b[st], a[st]), side(p[st], eb[st], ea[st])))
 
         quotes = chunk[chunk["Type"] == "Quote"].dropna(subset=["Bid Price", "Ask Price"])
         self.prices.update(np.round(quotes["Bid Price"].to_numpy(), 6))
@@ -200,11 +278,39 @@ def report(s: Summary, seconds: float) -> None:
     if others:
         print("\nOther row types (ignored by later analysis unless decided otherwise): "
               + ", ".join(f"{k} {n:,}" for k, n in others.items()))
+    report_breakdown(s)
 
 
-def inspect(path: Path, max_rows: int | None = None) -> Summary:
+def report_breakdown(s: Summary) -> None:
+    print(f"\nTrades from {s.session[0]} to {s.session[1]} UTC on {', '.join(s.days_used)}: {s.session_trades:,}")
+    if not s.session_trades:
+        return
+    print("  (first fill: the first trade of its contract at its timestamp; later fill: a trade with the same\n"
+          "  timestamp as the trade before it. Each row gives its trades, then shares of that row.)")
+    width = 28
+
+    def table(title, rows):
+        print(f"\n  {title}")
+        print("  " + " " * width + f"{'trades':>11}" + "".join(f"{name:>11}" for name in POSITIONS))
+        for label, counts in rows:
+            total = sum(counts)
+            print(f"  {label:{width}}{total:>11,}" + "".join(f"{share(n, total):>11}" for n in counts))
+
+    table("Place against the last quote before the trade:",
+          [(f"{FILLS[f]}, {TIMINGS[t]}", [s.by_last_quote[(f, t, k)] for k in range(len(POSITIONS))])
+           for f in range(2) for t in range(2)])
+    table("Trades whose last quote has the same timestamp, placed against the last quote with an earlier timestamp:",
+          [(FILLS[f], [s.by_earlier_quote[(f, k)] for k in range(len(POSITIONS))]) for f in range(2)])
+    print("\n  The same trades: side by the last quote (rows) and by the last quote with an earlier timestamp (columns):")
+    for f in range(2):
+        print(f"    {FILLS[f]:{width - 2}}" + "".join(f"{name:>11}" for name in SIDES))
+        for i, name in enumerate(SIDES):
+            print(f"      {name:{width - 4}}" + "".join(f"{s.sides[(f, i, j)]:>11,}" for j in range(len(SIDES))))
+
+
+def inspect(path: Path, max_rows: int | None = None, days=DAYS, session=SESSION) -> Summary:
     start = time.perf_counter()
-    summary = Summary()
+    summary = Summary(days, session)
     for count, chunk in enumerate(read_chunks(path, max_rows), 1):
         summary.add(chunk)
         print(f"  {count * emini.CHUNK:,} rows read..." if len(chunk) == emini.CHUNK else "", end="\r" if len(chunk) == emini.CHUNK else "",

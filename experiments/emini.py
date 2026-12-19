@@ -12,7 +12,7 @@ Expected columns:
     Price, Volume                                   filled on Trade rows
     Bid Price, Bid Size, Ask Price, Ask Size        filled on Quote rows: the best price on each side
 
-    python -m experiments.emini inspect PATH_TO_CSV
+    python -m experiments.emini inspect PATH_TO_CSV [--days ...] [--session FROM TO]
     python -m experiments.emini stats PATH_TO_CSV [--ric ESc1]
 
 `stats` computes the statistics of analysis/stylised.py in trade time, the same ones as for the model
@@ -24,7 +24,8 @@ The file must hold one contract only, or --ric must name the one to use: quotes 
 never attached to trades of another.
 
 `inspect` (experiments/emini_inspect.py) reads the whole file and prints only summaries; its output
-settled how the data is compared with the model (docs/decisions.md, D37).
+settled how the data is compared with the model (docs/decisions.md, D37). --days and --session choose
+the trades of its breakdown against the quote in force (same defaults as stats).
 
 The file is read in two stages, which other measurements of the data can reuse:
     read_chunks       the file in chunks of CHUNK rows, number columns converted
@@ -174,9 +175,10 @@ def main(argv=None):
     for sub in (inspect_cmd, stats_cmd):
         sub.add_argument("path", type=Path, help="the CSV file (kept outside the repository)")
         sub.add_argument("--max-rows", type=int, default=None, help="read only this many rows (for a quick look)")
-    stats_cmd.add_argument("--days", nargs="+", default=list(DAYS), help="days to use, YYYY-MM-DD (default 5 and 7 May 2010)")
-    stats_cmd.add_argument("--session", nargs=2, default=list(SESSION), metavar=("FROM", "TO"),
-                           help="hours to use, HH:MM in UTC (default 13:30 20:15)")
+    for sub in (inspect_cmd, stats_cmd):
+        sub.add_argument("--days", nargs="+", default=list(DAYS), help="days to use, YYYY-MM-DD (default 5 and 7 May 2010)")
+        sub.add_argument("--session", nargs=2, default=list(SESSION), metavar=("FROM", "TO"),
+                         help="hours to use, HH:MM in UTC (default 13:30 20:15)")
     stats_cmd.add_argument("--ric", default=None,
                            help="the contract to use (needed only if the file holds more than one)")
     stats_cmd.add_argument("--out", type=Path, default=STATS_OUT)
@@ -185,7 +187,7 @@ def main(argv=None):
         raise SystemExit(f"No such file: {args.path}")
     if args.command == "inspect":
         from experiments.emini_inspect import inspect      # imported here: emini_inspect imports this file
-        inspect(args.path, args.max_rows)
+        inspect(args.path, args.max_rows, tuple(args.days), tuple(args.session))
     else:
         stats(args.path, args.out, tuple(args.days), tuple(args.session), args.max_rows, args.ric)
 

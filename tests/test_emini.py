@@ -114,6 +114,43 @@ def test_quotes_stay_with_their_contract_and_update_field_by_field():
     check("and finds no trade outside its own contract's quote", survey.trades_outside_quote == 0)
 
 
+def test_breakdown_compares_the_last_quote_with_the_last_earlier_one():
+    rows = [
+        "ESZ6,Market Price,2026-09-01T13:30:00.000Z,Quote,,,100.00,10,100.25,5",
+        "ESZ6,Market Price,2026-09-01T13:30:01.000Z,Trade,100.25,2,,,,",      # first fill, quote earlier, at ask
+        "ESZ6,Market Price,2026-09-01T13:30:02.000Z,Quote,,,100.00,10,100.50,4",   # as if caused by the trades below
+        "ESZ6,Market Price,2026-09-01T13:30:02.000Z,Trade,100.25,3,,,,",      # first fill: at the mid of its last quote
+        "ESZ6,Market Price,2026-09-01T13:30:02.000Z,Trade,100.50,1,,,,",      # later fill: at the ask of its last quote
+        "ESZ6,Market Price,2026-09-01T13:30:03.000Z,Quote,,,100.25,6,100.50,4",
+        "ESZ6,Market Price,2026-09-01T13:30:03.000Z,Trade,100.25,1,,,,",      # first fill: at the bid of its last quote
+        "ESZ6,Market Price,2026-09-01T21:00:00.000Z,Trade,100.25,1,,,,",      # outside the hours chosen
+    ]
+    surveys = []
+    chunk = emini.CHUNK
+    try:
+        for size in (chunk, 2, 1):            # timestamps that span two chunks give the same counts
+            emini.CHUNK = size
+            with tempfile.TemporaryDirectory() as tmp:
+                path = _write(tmp, rows)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    surveys.append(emini_inspect.inspect(path, days=("2026-09-01",), session=("13:00", "15:00")))
+    finally:
+        emini.CHUNK = chunk
+    at_bid, inside, at_ask, above_ask = (emini_inspect.POSITIONS.index(name) for name in ("at bid", "inside", "at ask", "above ask"))
+    buy, sell, at_mid = (emini_inspect.SIDES.index(name) for name in ("buy", "sell", "at mid"))
+    s = surveys[0]
+    check("only the trades in the hours chosen", s.session_trades == 4)
+    check("place against the last quote, by fill and quote timing",
+          s.by_last_quote == {(0, 0, at_ask): 1, (0, 1, inside): 1, (1, 1, at_ask): 1, (0, 1, at_bid): 1})
+    check("same-time trades placed against the last quote with an earlier timestamp",
+          s.by_earlier_quote == {(0, at_ask): 1, (1, above_ask): 1, (0, inside): 1})
+    check("their side by each quote",
+          s.sides == {(0, at_mid, buy): 1, (1, buy, buy): 1, (0, sell, at_mid): 1})
+    check("the same counts with chunks of two rows and of one",
+          all((x.by_last_quote, x.by_earlier_quote, x.sides) == (s.by_last_quote, s.by_earlier_quote, s.sides)
+              for x in surveys[1:]))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
