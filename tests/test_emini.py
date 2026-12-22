@@ -6,6 +6,7 @@ Run with: python -m tests.test_emini   (from the project root)
 
 import contextlib
 import io
+import random
 import tempfile
 from pathlib import Path
 
@@ -107,11 +108,46 @@ def test_quotes_stay_with_their_contract_and_update_field_by_field():
         with contextlib.redirect_stdout(io.StringIO()):
             s = emini.trade_segments(path, days=("2026-09-01",), session=("13:00", "15:00"), ric="ESZ6")[0]
             survey = emini_inspect.inspect(path)
-    check("the other contract's quote is not used", list(s["mid"]) == [26000.5, 26000.5, 26001.5])
+    check("the other contract's quote is not used", list(s["mid"]) == [26000.5, 26000.5, 26000.5])
     check("a quote row with only the ask size changes only that",
-          list(s["ask_size"]) == [35, 7, 9] and list(s["bid_size"]) == [40, 40, 4])
+          list(s["ask_size"])[:2] == [35, 7] and list(s["bid_size"])[:2] == [40, 40])
+    check("a quote with the trade's own timestamp is not used: it may already show the trade's effect (D50)",
+          (s["bid_size"][2], s["ask_size"][2]) == (40, 7))
     check("inspect counts the trade that shares its quote's timestamp", survey.trades_quote_same_time == 1)
     check("and finds no trade outside its own contract's quote", survey.trades_outside_quote == 0)
+
+
+def test_every_trade_has_the_last_quote_with_an_earlier_timestamp():
+    """Against a plain row-by-row search, on random rows with many shared timestamps and small chunks."""
+    rng, rows, plain, t = random.Random(4), [], [], 0
+    for _ in range(1500):
+        t += rng.choice([0, 0, 1, 2])
+        stamp = f"2026-09-01T13:{30 + t // 60000:02d}:{t // 1000 % 60:02d}.{t % 1000:03d}000000Z"
+        bid = 26000 + rng.randrange(5)
+        if not rows or rng.random() < 0.6:
+            quote = (bid, rng.randrange(1, 99), bid + rng.randrange(1, 3), rng.randrange(1, 99))
+            rows.append(f"ESZ6,Market Price,{stamp},Quote,,,{quote[0] / 4},{quote[1]},{quote[2] / 4},{quote[3]}")
+            plain.append((t, quote))
+        else:
+            rows.append(f"ESZ6,Market Price,{stamp},Trade,{bid / 4},1,,,,")
+            plain.append((t, None))
+    expected = []
+    for i, (when, quote) in enumerate(plain):
+        if quote is None:
+            earlier = [q for t0, q in plain[:i] if q is not None and t0 < when]
+            expected.append(earlier[-1] if earlier else None)
+    chunk = emini.CHUNK
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, rows)
+            for emini.CHUNK in (chunk, 7):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    s = emini.trade_segments(path, days=("2026-09-01",), session=("13:00", "15:00"))[0]
+                got = list(zip(s["mid"], s["spread"], s["bid_size"], s["ask_size"]))
+                check(f"{len(got)} trades, chunks of {emini.CHUNK}", len(got) == len(expected) > 400 and all(
+                    g == ((q[0] + q[2]) / 2, q[2] - q[0], q[1], q[3]) for g, q in zip(got, expected) if q is not None))
+    finally:
+        emini.CHUNK = chunk
 
 
 def test_breakdown_compares_the_last_quote_with_the_last_earlier_one():

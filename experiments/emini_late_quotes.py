@@ -3,12 +3,13 @@ Do the E-mini's late quotes change its trade-time statistics? (docs/queue_dynami
 
     python -m experiments.emini late-quotes PATH_TO_CSV
 
-`stats` takes the last quote row before each trade (D37). D50 found that about half of the units are
-traded before their quote update arrives, up to 100 ms later, so that quote can be out of date; or, when
-it shares the trade's timestamp, it can already show the trade's own effect. This computes every
+`stats` takes the last quote with an earlier timestamp than the trade (until 22 December 2026 the last
+quote row, D37, which can already show the trade's own effect). D50 found that about half of the units
+are traded before their quote update arrives, up to 100 ms later, so either can be out of date. This
+computes every
 statistic of `stats` three times, with the quote before each trade worked out in three ways
-(quotes_before_trades in analysis/late_quotes.py), and prints them side by side. The first way must give
-exactly the saved statistics of `stats`, which is checked.
+(quotes_before_trades in analysis/late_quotes.py), and prints them side by side. The second way must
+give exactly the saved statistics of `stats`, which is checked.
 
 Which way is best can be judged from the first fill of each order: it trades at the best price, so the
 fewer first fills away from the quote's best prices, the better that quote.
@@ -76,7 +77,7 @@ def segment(rows: dict, quote: np.ndarray) -> dict:
 def quote_quality(segments: List[dict], now: List[dict]) -> dict:
     """How well a version of the quote fits the trades: of the first fill at each timestamp, the share at
     the best bid or ask, and outside them; and over all trades, the share with a locked or crossed quote
-    and the share whose mid-price differs from the one used now."""
+    and the share whose mid-price differs from that by the last row."""
     first = np.concatenate([np.r_[True, s["time"][1:] != s["time"][:-1]] for s in segments])
     join = lambda name, segs=segments: np.concatenate([s[name] for s in segs])
     price, mid, half = join("trade"), join("mid"), join("spread") / 2
@@ -117,8 +118,8 @@ def late_quotes(path: Path, out: Path = OUT, days=emini.DAYS, session=emini.SESS
     if saved.exists():
         with open(saved, "rb") as f:
             before = {k: v for k, v in pickle.load(f).items() if k != "source"}
-        print(f"'last row' gives exactly the statistics saved in {saved}: "
-              f"{'yes' if same_numbers(facts['last row'], before) else 'NO - do not use this comparison before finding out why'}")
+        print(f"'earlier timestamp' gives exactly the statistics saved in {saved}: "
+              f"{'yes' if same_numbers(facts['earlier timestamp'], before) else 'NO - do not use this comparison before finding out why'}")
     print_comparison(facts, quality)
     return facts
 

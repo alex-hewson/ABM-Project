@@ -19,7 +19,9 @@ Expected columns:
 `stats` computes the statistics of analysis/stylised.py in trade time, the same ones as for the model
 (experiments/emini_compare.py), from regular trading hours (13:30-20:15 UTC) on the days given
 (default 5 and 7 May 2010, leaving out the flash crash of 6 May). Each day is one segment. For every
-trade the mid-price, spread and sizes at the best prices are those of the last quote before it.
+trade the mid-price, spread and sizes at the best prices are those of the last quote with an earlier
+timestamp: a quote with the trade's own timestamp may already show its effect (D50), and in the model
+too every fill of an order has the quote from before the order (D49).
 Prices are converted to ticks of 0.25. Only the statistics are saved (results/emini/emini_stats.pkl).
 The file must hold one contract only, or --ric must name the one to use: quotes of one contract are
 never attached to trades of another.
@@ -34,6 +36,7 @@ each trade worked out in three ways, to see whether quotes that arrive late chan
 The file is read in two stages, which other measurements of the data can reuse:
     read_chunks       the file in chunks of CHUNK rows, number columns converted
     quotes_in_force   for every row, the last quote of its contract at or before it
+    quotes_before_timestamp   for every row, the last quote of its contract with an earlier timestamp
 """
 
 from __future__ import annotations
@@ -98,13 +101,37 @@ def quotes_in_force(chunk: pd.DataFrame, carried: Dict[str, pd.DataFrame]) -> pd
     return pd.concat(parts).loc[chunk.index]
 
 
+def quotes_before_timestamp(chunk: pd.DataFrame, filled: pd.DataFrame, carried: dict) -> pd.DataFrame:
+    """For every row, the quote of its contract in force at the end of the last timestamp before the
+    row's own: quotes with the row's own timestamp are left out. filled is quotes_in_force for the chunk.
+
+    carried holds, per contract, (the quote in force before the last timestamp seen, the quote in force
+    at the end, that timestamp); it is updated here, so a timestamp that spans two chunks is handled."""
+    out = pd.DataFrame(np.nan, index=chunk.index, columns=QUOTE_FIELDS)
+    stamps = chunk["Date-Time"].astype("string").fillna("").to_numpy(dtype=object)
+    values = filled[QUOTE_FIELDS].to_numpy(dtype=float)
+    nothing = np.full(len(QUOTE_FIELDS), np.nan)
+    for ric, rows in chunk.groupby("#RIC", sort=False).indices.items():
+        before, end, last_stamp = carried.get(ric, (nothing, nothing, "\0none"))
+        # Two rows in front: the carried quote before the last timestamp, and the carried quote at its end.
+        s = np.concatenate([["\0before", last_stamp], stamps[rows]])
+        v = np.vstack([before, end, values[rows]])
+        new_stamp = np.ones(len(s), dtype=bool)
+        new_stamp[1:] = s[1:] != s[:-1]
+        first_of_stamp = np.maximum.accumulate(np.where(new_stamp, np.arange(len(s)), 0))
+        out.iloc[rows] = v[first_of_stamp[2:] - 1]
+        carried[ric] = (v[first_of_stamp[-1] - 1], v[-1], s[-1])
+    return out
+
+
 def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: Optional[int] = None,
                    ric: Optional[str] = None) -> list:
-    """One segment per day (analysis/stylised.py): every trade in the session, with the last quote
-    before it. ric names the contract to use; None means the file must hold one contract only, and
+    """One segment per day (analysis/stylised.py): every trade in the session, with the last
+    quote that has an earlier timestamp (D50). ric names the contract to use; None means the file must hold one contract only, and
     reading stops with an error if a second one appears."""
     parts = {day: [] for day in days}
     carried: Dict[str, pd.DataFrame] = {}
+    carried_earlier: dict = {}
     contracts = set()
     for chunk in read_chunks(path, max_rows):
         if ric is None:
@@ -116,7 +143,7 @@ def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: Optional[in
             chunk = chunk[chunk["#RIC"] == ric]
             if chunk.empty:
                 continue
-        filled = quotes_in_force(chunk, carried)
+        earlier = quotes_before_timestamp(chunk, quotes_in_force(chunk, carried), carried_earlier)
         trades = (chunk["Type"] == "Trade") & chunk["Price"].notna()
         if not trades.any():
             continue
@@ -127,7 +154,7 @@ def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: Optional[in
         if not keep.any():
             continue
         rows = chunk.loc[trades][keep.to_numpy()]
-        q = filled.loc[rows.index]
+        q = earlier.loc[rows.index]
         frame = pd.DataFrame({
             "day": day[keep].to_numpy(),
             "trade": rows["Price"].to_numpy() / TICK,
@@ -160,6 +187,7 @@ def stats(path: Path, out: Path, days=DAYS, session=SESSION, max_rows: Optional[
         raise SystemExit("No trades in the chosen days and hours.")
     facts = stylised_facts(segments)
     facts["source"] = {"days": list(days), "session_utc": list(session), "tick": TICK, "ric": ric,
+                       "quote": "last with an earlier timestamp",
                        "trades_per_day": [len(s["trade"]) for s in segments]}
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:

@@ -202,7 +202,14 @@ carry on from there, so every D number stays unique.
     statistic that changes by a large factor: it is a third as large without the quotes that share their
     trade's timestamp. The response at 100 to 10,000 trades is 7–10% smaller with late quotes moved, still
     about six times the model's at λ₀ = 7. Some of the wider spread in the last column comes from moving
-    one side of the quote before the other. [Open] Which version to report.
+    one side of the quote before the other.
+  - **Decided (22 December 2026): the E-mini statistics use the last quote with an earlier timestamp**
+    (`stats`, and so every comparison with the model). It never shows the trade's own effect, all the
+    fills of one order get the same quote, as in the model (D49), and it needs no matching rule. The
+    E-mini values in D37–D46 were taken with the last quote row; the first two columns of the table give
+    the old and new values. Others that change: the mid-price moves on 2.15% of trades (2.35% before),
+    the median queue is 174 contracts (173), and the median number of trades between mid-price changes is
+    27 (23). The old statistics are kept in `results/emini/emini_stats_last_row.pkl`.
 - **Implementation:**
   - The book reports every limit order, market order and cancellation, after it has changed, to an
     `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).

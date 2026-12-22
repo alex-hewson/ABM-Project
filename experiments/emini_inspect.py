@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from experiments import emini
-from experiments.emini import DAYS, NUMERIC, QUOTE_FIELDS, QUOTE_TIME, SESSION, quotes_in_force, read_chunks
+from experiments.emini import DAYS, NUMERIC, QUOTE_FIELDS, QUOTE_TIME, SESSION, quotes_before_timestamp, quotes_in_force, read_chunks
 
 POSITIONS = ("below bid", "at bid", "inside", "at ask", "above ask", "crossed", "no quote")
 SIDES = ("buy", "sell", "at mid", "no quote")
@@ -50,29 +50,6 @@ def side(price: np.ndarray, bid: np.ndarray, ask: np.ndarray) -> np.ndarray:
     unknown at the mid (the rule of analysis/stylised.py)."""
     from_mid = np.round(price - (bid + ask) / 2, 6)
     return np.select([~(np.isfinite(bid) & np.isfinite(ask)), from_mid > 0, from_mid < 0], [3, 0, 1], default=2)
-
-
-def quotes_before_timestamp(chunk: pd.DataFrame, filled: pd.DataFrame, carried: dict) -> pd.DataFrame:
-    """For every row, the quote of its contract in force at the end of the last timestamp before the
-    row's own: quotes with the row's own timestamp are left out. filled is quotes_in_force for the chunk.
-
-    carried holds, per contract, (the quote in force before the last timestamp seen, the quote in force
-    at the end, that timestamp); it is updated here, so a timestamp that spans two chunks is handled."""
-    out = pd.DataFrame(np.nan, index=chunk.index, columns=QUOTE_FIELDS)
-    stamps = chunk["Date-Time"].astype("string").fillna("").to_numpy(dtype=object)
-    values = filled[QUOTE_FIELDS].to_numpy(dtype=float)
-    nothing = np.full(len(QUOTE_FIELDS), np.nan)
-    for ric, rows in chunk.groupby("#RIC", sort=False).indices.items():
-        before, end, last_stamp = carried.get(ric, (nothing, nothing, "\0none"))
-        # Two rows in front: the carried quote before the last timestamp, and the carried quote at its end.
-        s = np.concatenate([["\0before", last_stamp], stamps[rows]])
-        v = np.vstack([before, end, values[rows]])
-        new_stamp = np.ones(len(s), dtype=bool)
-        new_stamp[1:] = s[1:] != s[:-1]
-        first_of_stamp = np.maximum.accumulate(np.where(new_stamp, np.arange(len(s)), 0))
-        out.iloc[rows] = v[first_of_stamp[2:] - 1]
-        carried[ric] = (v[first_of_stamp[-1] - 1], v[-1], s[-1])
-    return out
 
 
 def timestamp_pattern(text: str) -> str:

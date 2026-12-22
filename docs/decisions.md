@@ -419,6 +419,8 @@ Asked for by the supervisors: comparable statistics for the model and the real m
   trade, not the end of the step before (`docs/takers/decisions.md`, D43). From 19 December 2026 the
   spread and the units at the best prices are also those just before each trade
   (`docs/measurement_agents/decisions.md`, D49).
+  From 22 December 2026 the E-mini's are those of the last quote with an earlier timestamp than the
+  trade, not the last quote row (`docs/queue_dynamics/decisions.md`, D50, with old and new values).
 - **Price compared: the mid-price.** Every price statistic of model and data is compared on the
   mid-price in force at each trade. A trade price is either the bid or the ask, so it jumps back and
   forth across the spread (the bid-ask bounce). That adds a reversal that is not a move of the price

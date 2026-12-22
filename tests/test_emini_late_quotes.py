@@ -144,7 +144,7 @@ def test_command_repeats_stats():
             late_quotes(path, out, saved=saved)
         with open(out, "rb") as f:
             kept = pickle.load(f)
-    check("'last row' repeats `stats` exactly", "statistics saved in" in text.getvalue() and ": yes" in text.getvalue())
+    check("'earlier timestamp' repeats `stats` exactly", "statistics saved in" in text.getvalue() and ": yes" in text.getvalue())
     check("the three versions are saved", list(kept["facts"]) == ["last row", "earlier timestamp", "late quotes moved"])
     labels = [label for label, _ in summary_rows(kept["facts"]["last row"])]
     check("no two rows of the table share a label", len(labels) == len(set(labels)))
