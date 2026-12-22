@@ -14,6 +14,7 @@ Expected columns:
 
     python -m experiments.emini inspect PATH_TO_CSV [--days ...] [--session FROM TO]
     python -m experiments.emini stats PATH_TO_CSV [--ric ESc1]
+    python -m experiments.emini late-quotes PATH_TO_CSV [--ric ESc1]
 
 `stats` computes the statistics of analysis/stylised.py in trade time, the same ones as for the model
 (experiments/emini_compare.py), from regular trading hours (13:30-20:15 UTC) on the days given
@@ -26,6 +27,9 @@ never attached to trades of another.
 `inspect` (experiments/emini_inspect.py) reads the whole file and prints only summaries; its output
 settled how the data is compared with the model (docs/decisions.md, D37). --days and --session choose
 the trades of its breakdown against the quote in force (same defaults as stats).
+
+`late-quotes` (experiments/emini_late_quotes.py) computes the statistics of `stats` with the quote before
+each trade worked out in three ways, to see whether quotes that arrive late change them (D50).
 
 The file is read in two stages, which other measurements of the data can reuse:
     read_chunks       the file in chunks of CHUNK rows, number columns converted
@@ -116,7 +120,7 @@ def trade_segments(path: Path, days=DAYS, session=SESSION, max_rows: Optional[in
         trades = (chunk["Type"] == "Trade") & chunk["Price"].notna()
         if not trades.any():
             continue
-        times = pd.to_datetime(chunk.loc[trades, "Date-Time"], format="ISO8601", utc=True)
+        times = pd.to_datetime(chunk.loc[trades, "Date-Time"], format="ISO8601", utc=True).dt.as_unit("ns")
         day = times.dt.strftime("%Y-%m-%d")
         clock = times.dt.strftime("%H:%M")
         keep = day.isin(days) & (clock >= session[0]) & (clock < session[1])
@@ -172,15 +176,17 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     inspect_cmd = commands.add_parser("inspect", help="summarise the file without showing any rows")
     stats_cmd = commands.add_parser("stats", help="statistics in trade time, to compare with the model")
-    for sub in (inspect_cmd, stats_cmd):
+    late_cmd = commands.add_parser("late-quotes", help="do quotes that arrive late change the statistics?")
+    for sub in (inspect_cmd, stats_cmd, late_cmd):
         sub.add_argument("path", type=Path, help="the CSV file (kept outside the repository)")
         sub.add_argument("--max-rows", type=int, default=None, help="read only this many rows (for a quick look)")
-    for sub in (inspect_cmd, stats_cmd):
+    for sub in (inspect_cmd, stats_cmd, late_cmd):
         sub.add_argument("--days", nargs="+", default=list(DAYS), help="days to use, YYYY-MM-DD (default 5 and 7 May 2010)")
         sub.add_argument("--session", nargs=2, default=list(SESSION), metavar=("FROM", "TO"),
                          help="hours to use, HH:MM in UTC (default 13:30 20:15)")
-    stats_cmd.add_argument("--ric", default=None,
-                           help="the contract to use (needed only if the file holds more than one)")
+    for sub in (stats_cmd, late_cmd):
+        sub.add_argument("--ric", default=None,
+                         help="the contract to use (needed only if the file holds more than one)")
     stats_cmd.add_argument("--out", type=Path, default=STATS_OUT)
     args = parser.parse_args(argv)
     if not args.path.exists():
@@ -188,6 +194,9 @@ def main(argv=None):
     if args.command == "inspect":
         from experiments.emini_inspect import inspect      # imported here: emini_inspect imports this file
         inspect(args.path, args.max_rows, tuple(args.days), tuple(args.session))
+    elif args.command == "late-quotes":
+        from experiments.emini_late_quotes import late_quotes      # also imports this file
+        late_quotes(args.path, days=tuple(args.days), session=tuple(args.session), max_rows=args.max_rows, ric=args.ric)
     else:
         stats(args.path, args.out, tuple(args.days), tuple(args.session), args.max_rows, args.ric)
 

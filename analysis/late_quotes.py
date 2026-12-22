@@ -297,3 +297,69 @@ def print_check(summary: dict) -> None:
     rows.insert(1, [same, *within])
     for i, label in enumerate(("same timestamp only", *(f"and within {w}" for w in WINDOW_NAMES))):
         print(f"    {label:>32}{rows[0][i]:>12.1%}{rows[1][i]:>12.1%}{rows[2][i]:>13.1%}")
+
+
+# The quote before each trade ---------------------------------------------------------------------------
+
+QUOTE_VERSIONS = ("last row", "earlier timestamp", "late quotes moved")
+
+
+def quotes_before_trades(key, is_quote, price, quotes, window: int = MATCH_WINDOW) -> dict:
+    """The quote just before each trade, worked out in three ways, from the rows of one day in file order.
+
+    key       timestamp of each row in nanoseconds, never falling
+    is_quote  True for a quote row, False for a trade row
+    price     the trade price (trade rows)
+    quotes    one row per row: best bid, bid size, best ask, ask size (quote rows)
+
+    Returns, per trade row, the four quote columns (NaN before the first quote):
+        "last row"             the last quote row above the trade in the file (D37). A quote with the trade's
+                               own timestamp may already show the trade's effect, and a late one is missing
+        "earlier timestamp"    the last quote with an earlier timestamp: never shows the trade's own effect,
+                               and all the fills of one order get the same quote, as in the model (D49)
+        "late quotes moved"    the same, but the next change of a side, if it comes within `window` of a
+                               trade at that side's best price that changed nothing at its own timestamp, is
+                               taken to have happened straight after that trade (the last such trade, if
+                               there are several). A change is not moved if its own timestamp has a trade at
+                               the old price, which was then still there. If both best prices change at once,
+                               both are moved."""
+    key, is_quote, price = np.asarray(key, dtype=np.int64), np.asarray(is_quote, dtype=bool), np.asarray(price, dtype=float)
+    quotes = np.asarray(quotes, dtype=float)
+    n = len(key)
+    with_nan = np.vstack([quotes, np.full(4, np.nan)])               # row -1: no quote yet
+    last_quote = np.maximum.accumulate(np.where(is_quote, np.arange(n), -1))
+    trade = ~is_quote
+    out = {"last row": with_nan[last_quote[trade]]}
+
+    first = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])         # the first row of each batch (timestamp)
+    batch = np.repeat(np.arange(len(first)), np.diff(np.r_[first, n]))
+    after = with_nan[last_quote[np.r_[first[1:] - 1, n - 1]]]        # the quote in force after each batch
+    before = np.vstack([np.full(4, np.nan), after[:-1]])
+    out["earlier timestamp"] = before[batch[trade]]
+
+    stamps, order = key[first], np.arange(len(first))
+    changes, moved_to, previous, hit_now = [], [], [], []
+    for side in (0, 2):                                              # the bid's columns, then the ask's
+        changed = np.any(after[:, side:side + 2] != before[:, side:side + 2], axis=1) & ~np.isnan(after[:, side])
+        hit = np.zeros(len(first), dtype=bool)
+        hit[batch[trade][price[trade] == before[batch[trade], side]]] = True
+        k = np.flatnonzero(changed)
+        waiting = np.maximum.accumulate(np.where(hit & ~changed, order, -1))[k]     # the last unmatched trade so far
+        prev = np.r_[-1, k[:-1]] if len(k) else k
+        late = (waiting > prev) & (stamps[k] - stamps[waiting] <= window) & ~hit[k]
+        changes.append(k)
+        moved_to.append(np.where(late, waiting, k))
+        previous.append(prev)
+        hit_now.append(hit[k])
+    both, at_bid, at_ask = np.intersect1d(changes[0], changes[1], return_indices=True)
+    both_prices = (after[both, 0] != before[both, 0]) & (after[both, 2] != before[both, 2])
+    for i, j, k in zip(at_bid[both_prices], at_ask[both_prices], both[both_prices]):
+        targets = [t for t in (moved_to[0][i], moved_to[1][j]) if t < k]
+        if targets and not hit_now[0][i] and not hit_now[1][j] and max(previous[0][i], previous[1][j]) <= max(targets):
+            moved_to[0][i] = moved_to[1][j] = max(targets)
+    columns = []
+    for side, k, position in zip((0, 2), changes, moved_to):
+        at = np.searchsorted(position, batch[trade], side="left") - 1               # the last change before the batch
+        columns.append(np.vstack([after[k, side:side + 2], np.full(2, np.nan)])[at])
+    out["late quotes moved"] = np.hstack(columns)
+    return out

@@ -89,7 +89,7 @@ def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str]
         chunk = chunk[chunk["Type"].isin(["Quote", "Trade"])]
         if chunk.empty:
             continue
-        times = pd.to_datetime(chunk["Date-Time"], format="ISO8601", utc=True)
+        times = pd.to_datetime(chunk["Date-Time"], format="ISO8601", utc=True).dt.as_unit("ns")
         day = times.dt.strftime("%Y-%m-%d").to_numpy()
         clock = times.dt.strftime("%H:%M").to_numpy()
         on_day = np.isin(day, days)

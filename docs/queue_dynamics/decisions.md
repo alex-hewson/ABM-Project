@@ -176,6 +176,13 @@ carry on from there, so every D number stays unique.
     last quote (7.3% of trades), some of which follow a quote that is late.
   - [Open] The statistics of D37 and D41–D44 use the last quote before each trade, which can be out of
     date when trades follow each other quickly. The response function at short lags is the most exposed.
+    **Check built (22 December 2026), result to come:** `python -m experiments.emini late-quotes PATH`
+    computes every statistic of `stats` with the quote before each trade taken in three ways: the last
+    quote row, as in D37 (which must repeat the saved statistics exactly); the last quote with an
+    earlier timestamp; and the same with late quotes moved back to just after the trade that caused them
+    (up to 100 ms, as above). In the model with 30% of the quotes after market orders made late, moving
+    them back cuts the trades with a wrong mid-price from 5.2% to 1.2%
+    (`tests/test_emini_late_quotes.py`).
 - **Implementation:**
   - The book reports every limit order, market order and cancellation, after it has changed, to an
     `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).

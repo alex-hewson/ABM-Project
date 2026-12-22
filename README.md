@@ -270,6 +270,7 @@ price is used only for the bid-ask bounce:
 python -m experiments.emini inspect PATH_TO_CSV        # what is in the file, without showing rows (emini_inspect.py),
                                                        # and how trades on those days sit against the quote before them
 python -m experiments.emini stats PATH_TO_CSV          # statistics of 5 and 7 May 2010, regular hours
+python -m experiments.emini late-quotes PATH_TO_CSV    # the same statistics if quotes that arrive late are allowed for
                                                        # (add --ric CODE if the file holds more than one contract)
 python -m experiments.emini_compare model              # the same statistics for four model markets
 python -m experiments.emini_compare compare            # table and figure: results/emini/compare.png
