@@ -1,0 +1,246 @@
+"""
+Do the E-mini's quotes arrive at the same time as the trades that caused them? (docs/queue_dynamics/
+decisions.md, D50.)
+
+D50 takes each timestamp as one batch. If a trade's quote update has a slightly later timestamp, the
+trade's own batch shows no change in the queue, which counts as net limit orders equal to the trade, and
+the quote's batch then counts as net cancellations. A quote that comes slightly before its trade does
+the same the other way round. LateQuoteCheck is fed the same batches as the QueueMeter and counts:
+
+    trades at the best price   one per batch and side with T > 0 units traded at that side's best price:
+                               did that side's quote change in the same batch, and did the queue fall
+                               by exactly T?
+    unmatched trades           those whose side did not change in their batch.
+      late                     how long until that side next changes, and whether the queue then falls by
+                               exactly the traded units (this trade's, all unmatched trades' since the
+                               side last changed, or those and the units traded in the changing batch)
+      early                    how long since that side last changed, and whether the queue then fell by
+                               exactly the units of the first unmatched trade after it
+      control                  the same two questions about the opposite side, which the trade did not
+                               touch: how often the units agree by chance
+    emptied queues             the units in queues that emptied, and how many were traded: in the same
+                               batch; or also in unmatched trades up to a time window before, and in
+                               trades at the old price up to the window after, while the price has not
+                               come back. The rest was cancelled. With a longer window more trades are
+                               counted, so the part cancelled can only fall.
+
+Keys are timestamps in nanoseconds. Only sums are kept.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from typing import List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from analysis.queue_dynamics import ASK, BID, BIN_LOWER, N_BINS, Quote, v_bin, valid
+
+WINDOWS = np.array([10 ** k for k in range(3, 10)], dtype=np.int64)      # 1 microsecond to 1 second, in ns
+_WINDOWS = WINDOWS.tolist()                                              # the same as a list, which is faster to search
+WINDOW_NAMES = ("1 us", "10 us", "100 us", "1 ms", "10 ms", "100 ms", "1 s")
+N_DELAYS = len(WINDOWS) + 1                                              # the last: longer than 1 second
+COUNTS = ("batches", "keys_whole_us", "keys_whole_ms", "trades", "changed", "changed_exact", "unmatched",
+          "unmatched_units", "never_changed", "early_asked")
+DELAYS = ("late", "late_exact", "late_control", "late_control_exact",
+          "early", "early_exact", "early_control", "early_control_exact")
+
+
+def delay_bin(ns: int) -> int:
+    """The first window that holds a delay (N_DELAYS - 1 if it is longer than all of them)."""
+    return bisect_left(_WINDOWS, ns)
+
+
+class LateQuoteCheck:
+    """Feed it batches through a RowBatcher, next to the QueueMeter (see the module docstring)."""
+
+    def __init__(self, unit: float = 1.0):
+        self.unit = float(unit)
+        self.counts = {name: 0 for name in COUNTS}
+        self.delays = {name: np.zeros(N_DELAYS) for name in DELAYS}
+        self.emptied_units = np.zeros(N_BINS)                       # per bin of V, in units of `unit`
+        self.traded_same = np.zeros(N_BINS)
+        self.traded_within = np.zeros((len(WINDOWS), N_BINS))
+        self._reset()
+
+    def _reset(self) -> None:
+        self._last: List[Optional[Tuple[int, float]]] = [None, None]      # per side: key and fall of its last change
+        self._open: List[List[Tuple[int, float]]] = [[], []]              # per side: unmatched trades (key, units)
+        self._control: List[List[Tuple[int, float]]] = [[], []]           # per side: the OTHER side's unmatched trades
+        self._emptied: List[tuple] = []                                   # emptied queues whose window is still open
+
+    def end_segment(self) -> None:
+        """A gap in the data: nothing carries over."""
+        self.counts["never_changed"] += len(self._open[BID]) + len(self._open[ASK])
+        for queue in self._emptied:
+            self._close(queue)
+        self._reset()
+
+    def add_batch(self, key, before: Quote, after: Quote, trades: Sequence[Tuple[float, float]],
+                  bad_size: bool = False) -> None:
+        if bad_size or not (valid(before) and valid(after)):
+            self.end_segment()
+            return
+        key = int(key)
+        c = self.counts
+        c["batches"] += 1
+        c["keys_whole_us"] += key % 1_000 == 0
+        c["keys_whole_ms"] += key % 1_000_000 == 0
+        if self._emptied:
+            self._trades_after_emptying(key, after, trades)
+        traded = [0.0, 0.0]
+        for price, size in trades:
+            if price == before[0]:
+                traded[BID] += size
+            elif price == before[2]:
+                traded[ASK] += size
+        changed = [before[:2] != after[:2], before[2:] != after[2:]]
+        falls = [self._fall(side, before, after) for side in (BID, ASK)]
+        emptied = [after[0] < before[0], after[2] > before[2]]
+
+        for side in (BID, ASK):                                  # changes answer the trades waiting for them
+            if changed[side]:
+                self._answer(self._open[side], "late", key, falls[side], traded[side])
+                self._answer(self._control[side], "late_control", key, falls[side], traded[side])
+                if emptied[side]:
+                    self._start_emptied(key, side, before, traded[side])
+                self._open[side], self._control[side] = [], []
+                self._last[side] = (key, falls[side])
+        for side in (BID, ASK):
+            t = traded[side]
+            if t <= 0:
+                continue
+            c["trades"] += 1
+            if changed[side]:
+                c["changed"] += 1
+                c["changed_exact"] += falls[side] == t
+                continue
+            c["unmatched"] += 1
+            c["unmatched_units"] += t / self.unit
+            if not self._open[side]:                             # the first trade since this side last changed
+                c["early_asked"] += 1
+                self._look_back(self._last[side], "early", key, t)
+                if not changed[1 - side]:
+                    self._look_back(self._last[1 - side], "early_control", key, t)
+            self._open[side].append((key, t))
+            self._control[1 - side].append((key, t))
+
+    @staticmethod
+    def _fall(side: int, before: Quote, after: Quote) -> float:
+        """The units that left the old best queue; negative if it grew, 0 if a better price opened."""
+        p0, v0, p1, v1 = (before[0], before[1], after[0], after[1]) if side == BID else \
+                         (before[2], before[3], after[2], after[3])
+        if p1 == p0:
+            return v0 - v1
+        return v0 if (p1 < p0) == (side == BID) else 0.0
+
+    def _answer(self, waiting, name: str, key: int, fall: float, traded_now: float) -> None:
+        """A side changed: how long the trades waiting for it had to wait, and whether it fell by them."""
+        if not waiting:
+            return
+        total = sum(t for _, t in waiting)
+        for trade_key, t in waiting:
+            b = delay_bin(key - trade_key)
+            self.delays[name][b] += 1
+            self.delays[name + "_exact"][b] += fall in (t, total, total + traded_now)
+
+    def _look_back(self, last, name: str, key: int, t: float) -> None:
+        if last is not None:
+            b = delay_bin(key - last[0])
+            self.delays[name][b] += 1
+            self.delays[name + "_exact"][b] += last[1] == t
+
+    # The queues that emptied -------------------------------------------------------------------------
+
+    def _start_emptied(self, key: int, side: int, before: Quote, traded_same: float) -> None:
+        price, v = (before[0], before[1]) if side == BID else (before[2], before[3])
+        within = np.zeros(len(WINDOWS))
+        for trade_key, t in self._open[side]:
+            within[delay_bin(key - trade_key):] += t
+        self._emptied.append((key, side, price, v, traded_same, within))
+
+    def _trades_after_emptying(self, key: int, after: Quote, trades) -> None:
+        """Trades at the price of a queue that has emptied, until its window ends or the price is back."""
+        still = []
+        for queue in self._emptied:
+            start, side, price, _, _, within = queue
+            if key - start > WINDOWS[-1]:
+                self._close(queue)
+                continue
+            t = sum(size for p, size in trades if p == price)
+            if t > 0:
+                within[delay_bin(key - start):] += t
+            back = after[0] >= price or after[2] <= price        # a best price, of either side, is there again
+            if back:
+                self._close(queue)
+            else:
+                still.append(queue)
+        self._emptied = still
+
+    def _close(self, queue) -> None:
+        _, _, _, v, same, within = queue
+        b = v_bin(v / self.unit)
+        self.emptied_units[b] += v / self.unit
+        self.traded_same[b] += min(same, v) / self.unit
+        self.traded_within[:, b] += np.minimum(same + within, v) / self.unit
+
+    def summary(self) -> dict:
+        """Plain sums. Call it after end_segment, which closes the last emptied queues."""
+        return {"unit": self.unit, "windows_ns": WINDOWS.copy(), "counts": dict(self.counts),
+                "delays": {k: v.copy() for k, v in self.delays.items()}, "emptied_units": self.emptied_units.copy(),
+                "traded_same": self.traded_same.copy(), "traded_within": self.traded_within.copy()}
+
+
+def matched_beyond_chance(summary: dict, name: str) -> np.ndarray:
+    """Of the trades asked about (`late` or `early`), the number per delay bin whose units agree, less the
+    number expected by chance from the opposite side at the same delay."""
+    d = summary["delays"]
+    n, control = d[name + "_control"], d[name + "_control_exact"]
+    chance = np.divide(control, n, out=np.zeros(N_DELAYS), where=n > 0)
+    return d[name + "_exact"] - d[name] * chance
+
+
+def cancelled_part(summary: dict, v_min: float = 0.0) -> Tuple[float, np.ndarray]:
+    """The part of the units in emptied queues of at least v_min that was cancelled: counting trades of
+    the same timestamp only, and those within each window as well."""
+    use = BIN_LOWER >= v_min
+    units = summary["emptied_units"][use].sum()
+    if units == 0:
+        return float("nan"), np.full(len(WINDOWS), np.nan)
+    return 1 - summary["traded_same"][use].sum() / units, 1 - summary["traded_within"][:, use].sum(axis=1) / units
+
+
+def print_check(summary: dict) -> None:
+    c, d = summary["counts"], summary["delays"]
+    share = lambda a, b: f"{a / b:.1%}" if b else "-"
+    print("\nlate-quote check: do trades and the quotes they cause share a timestamp?")
+    print(f"  timestamps on a whole microsecond {share(c['keys_whole_us'], c['batches'])}, "
+          f"on a whole millisecond {share(c['keys_whole_ms'], c['batches'])}")
+    print(f"  trades at the best price (one per timestamp and side)          {c['trades']:>10,}")
+    print(f"    that side's quote changed at the same timestamp              {share(c['changed'], c['trades']):>10}")
+    print(f"      and the queue fell by exactly the units traded             {share(c['changed_exact'], c['changed']):>10}")
+    print(f"    unmatched: that side did not change                          {share(c['unmatched'], c['trades']):>10}")
+    asked = {"late": c["unmatched"], "early": c["early_asked"]}
+    for name, title in (("late", "unmatched trades: time until that side next changed"),
+                        ("early", "first unmatched trade after a change: time since that change")):
+        print(f"\n  {title}\n    {'within':>12}{'trades':>12}{'units agree':>14}{'by chance':>12}"
+              f"{'matched beyond chance, so far':>32}")
+        so_far = np.cumsum(matched_beyond_chance(summary, name))
+        for i, label in enumerate((*WINDOW_NAMES, "longer")):
+            print(f"    {label:>12}{share(d[name][i], asked[name]):>12}{share(d[name + '_exact'][i], d[name][i]):>14}"
+                  f"{share(d[name + '_control_exact'][i], d[name + '_control'][i]):>12}"
+                  f"{share(so_far[i], asked[name]):>32}")
+    print("\n  units in emptied queues that were cancelled, not traded")
+    print(f"    {'trades counted':>32}{'all queues':>12}{'V below 8':>12}{'V 8 or more':>13}")
+    rows = []
+    for v_min in (0, 8):
+        same, within = cancelled_part(summary, v_min)
+        rows.append([same, *within])
+    small = {**summary}
+    use = BIN_LOWER < 8
+    for k in ("emptied_units", "traded_same", "traded_within"):
+        small[k] = summary[k] * use
+    same, within = cancelled_part(small)
+    rows.insert(1, [same, *within])
+    for i, label in enumerate(("same timestamp only", *(f"and within {w}" for w in WINDOW_NAMES))):
+        print(f"    {label:>32}{rows[0][i]:>12.1%}{rows[1][i]:>12.1%}{rows[2][i]:>13.1%}")

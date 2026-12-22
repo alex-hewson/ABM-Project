@@ -346,7 +346,8 @@ python -m experiments.volatility_splitting_sweep collect
 How the queues at the best prices change, measured the same way in the E-mini and the model
 (`analysis/queue_dynamics.py`; `docs/queue_dynamics/decisions.md`, D50): every timestamp is one
 batch, and each batch's change in a best queue is split into trades and net limit orders or
-cancellations. The `emini` command saves sums only, never rows of the data:
+cancellations. The `emini` command saves sums only, never rows of the data, and also checks whether
+quotes arrive at the same timestamp as the trades that caused them (`analysis/late_quotes.py`):
 
 ```
 python -m experiments.queue_dynamics emini PATH_TO_CSV

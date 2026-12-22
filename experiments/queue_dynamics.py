@@ -11,7 +11,8 @@ E-mini and the model (analysis/queue_dynamics.py).
 `stats` (5 and 7 May 2010, 13:30-20:15 UTC), takes every timestamp as one batch, and saves only the
 sums of the measures (results/queue_dynamics/emini_queue.pkl), never rows of the data. Quote rows
 earlier on a day set the quote in force when the session starts; each day starts afresh. Sizes are in
-contracts, divided by the median trade size of 2 contracts.
+contracts, divided by the median trade size of 2 contracts. It also checks whether quotes arrive at the
+same timestamp as the trades that caused them (analysis/late_quotes.py), and saves those sums as well.
 
 The model: two setups, both with the splitting takers of D42 (alpha 1.6, N 1, f 0.85, q(t) off):
 
@@ -31,7 +32,7 @@ import pickle
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
@@ -40,6 +41,7 @@ import numpy as np
 
 from abm.agents.placement import PlacementSettings
 from abm.measurement_agents import QuoteTape
+from analysis.late_quotes import LateQuoteCheck, print_check
 from analysis.queue_dynamics import BIN_LOWER, QueueMeter, RowBatcher, combine, measures
 from experiments.provenance import git_info
 from experiments.run import RESULTS_DIR
@@ -63,13 +65,14 @@ STYLES = {1: "-", 3: "--", 10: ":"}
 # The E-mini
 # --------------------------------------------------------------------------------------------------- #
 
-def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str] = None) -> dict:
-    """The sums of the D50 measures for the E-mini file, one QueueMeter over all the days."""
+def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str] = None) -> Tuple[dict, dict]:
+    """The sums of the D50 measures and of the late-quote check for the E-mini file, over all the days."""
     import pandas as pd                  # imported here: the cluster, which runs only the model, has no pandas
     from experiments import emini
     days, session = emini.DAYS, emini.SESSION
     meter = QueueMeter(unit=EMINI_UNIT)
-    batcher = RowBatcher(meter)
+    late = LateQuoteCheck(unit=EMINI_UNIT)
+    batcher = RowBatcher(meter, late)
     day_now = None
     contracts = set()
     for chunk in emini.read_chunks(path, max_rows):
@@ -109,7 +112,7 @@ def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str]
             elif within[i] and not np.isnan(price[i]):
                 batcher.trade(keys[i], round(price[i]), volume[i])
     batcher.end_segment()
-    return meter.summary()
+    return meter.summary(), late.summary()
 
 
 # --------------------------------------------------------------------------------------------------- #
@@ -197,6 +200,7 @@ def draw(series: dict, styles: dict, out: Path, version: str) -> None:
         if key == "D":
             ax.set_yscale("log")
         if key == "F":
+            ax.set_yscale("symlog", linthresh=0.1)      # linear within 0.1 of zero, else the largest bin hides the rest
             ax.axhline(0, color="gray", lw=0.6, ls=":")
         ax.set(xlabel="V, queue at the best price [median trade sizes]", title=title)
     ax = axes.flat[5]
@@ -205,11 +209,12 @@ def draw(series: dict, styles: dict, out: Path, version: str) -> None:
         ax.plot(m["imbalance_mid"], m["p_up"], ls, color=colour, lw=1.6, marker="o", ms=3, label=label)
     ax.axhline(0.5, color="gray", lw=0.6, ls=":")
     ax.set(xlabel="imbalance (V_bid − V_ask)/(V_bid + V_ask)", title="chance the next mid-price move is up", ylim=(0, 1))
-    axes.flat[0].legend(fontsize=7, frameon=False)
     fig.suptitle("Queues at the best prices: E-mini and model (solid: every event one batch; dashed: 3; dotted: 10)",
                  fontsize=11)
     fig.text(0.995, 0.005, "code version: " + version, ha="right", va="bottom", fontsize=7, color="gray")
-    fig.tight_layout()
+    handles, labels = axes.flat[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8, frameon=False, handlelength=4)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(out, dpi=115)
     plt.close(fig)
 
@@ -264,13 +269,14 @@ def main(argv=None):
     if args.command == "emini":
         from experiments import emini    # needs pandas, see emini_summary
         start = time.perf_counter()
-        sums = emini_summary(args.path, max_rows=args.max_rows, ric=args.ric)
+        sums, late = emini_summary(args.path, max_rows=args.max_rows, ric=args.ric)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with open(args.out, "wb") as f:
-            pickle.dump({"sums": sums, "days": list(emini.DAYS), "session": list(emini.SESSION),
+            pickle.dump({"sums": sums, "late_quotes": late, "days": list(emini.DAYS), "session": list(emini.SESSION),
                          "unit": EMINI_UNIT, "git": git_info()}, f)
         print(f"read in {time.perf_counter() - start:.0f}s; saved {args.out}")
         print_tables({"E-mini": measures(sums)})
+        print_check(late)
     elif args.command == "list":
         for index, name in enumerate(NAMES):
             print(f"{index:3d}  {name}")

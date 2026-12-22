@@ -18,6 +18,7 @@ import numpy as np
 from abm.agents.placement import PlacementSettings
 from abm.measurement_agents import QuoteTape
 from abm.simulation import run_simulation
+from analysis.late_quotes import LateQuoteCheck, cancelled_part
 from analysis.queue_dynamics import BID, ASK, QueueMeter, RowBatcher, combine, measures, v_bin
 from experiments import queue_dynamics as qd
 from tests.test_measurement_agents import whole_run_fingerprint
@@ -158,6 +159,70 @@ def test_grouping_check():
           s[1]["batches"] > s[3]["batches"] > s[10]["batches"])
 
 
+def test_late_quote_check_known_stream():
+    """Times in nanoseconds; the queues start at bid 100 x 10, ask 101 x 8."""
+    stream = [
+        (1_000_000, [("t", 101, 3)]),                              # a trade; its quote comes 500 ns later
+        (1_000_500, [("q", (100, 10, 101, 5))]),
+        (2_000_000, [("q", (100, 6, 101, 5))]),                    # a quote 4 lower; its trade comes 2,000 ns later
+        (2_002_000, [("t", 100, 4)]),
+        (3_000_000, [("t", 100, 6)]),                              # empties the bid; the quote comes 5,000 ns later
+        (3_005_000, [("q", (99, 7, 101, 5))]),
+        (9_000_000, [("t", 101, 2), ("q", (99, 7, 102, 9))]),      # the ask empties: 2 traded, 3 cancelled
+        (9_000_800, [("t", 101, 1)]),                              # one of the 3 was traded, reported 800 ns later
+    ]
+    late = feed(stream, LateQuoteCheck(), start=(100, 10, 101, 8))
+    late.end_segment()
+    s = late.summary()
+    c, d = s["counts"], s["delays"]
+    check("4 trades at the best price, 3 of them unmatched", (c["trades"], c["changed"], c["unmatched"]) == (4, 1, 3))
+    check("the matched one's queue fell by more than was traded", c["changed_exact"] == 0)
+    check("late: one within 1 us, one within 10 us, one within 10 ms",
+          d["late"].tolist() == [1, 1, 0, 0, 1, 0, 0, 0])
+    check("late: units agree for the 3 and for the 6", d["late_exact"][:2].tolist() == [1, 1])
+    check("early: units agree for the 4, 2 us after its quote", d["early_exact"].tolist() == [0, 1, 0, 0, 0, 0, 0, 0])
+    same, within = cancelled_part(s)
+    check("emptied queues of 6 and 5: 9 of 11 look cancelled by timestamp, 8 within 1 us, 2 within 10 us",
+          np.allclose([same, within[0], within[1]], [9 / 11, 8 / 11, 2 / 11]))
+    check("a longer window never adds to the cancelled part", np.all(np.diff(within) <= 1e-12))
+
+
+def test_late_quote_check_on_the_model():
+    """The model's own rows, with the quote after each market order moved to a later (or the trade to a
+    later) timestamp: the check must see it, and recover what was traded from the queues that emptied."""
+    tape = QuoteTape(groups=(1,), start_step=50, keep_truth=True)
+    run_simulation(queue_tape=tape, **KW, lambda_=7)
+    fills = {}
+    for ts, price, size, _ in tape.fills:
+        fills.setdefault(ts, []).append(("t", price, size))
+    quotes = [q for _, _, q in tape.events]
+    step = 1_000_000                                               # events 1 ms apart
+    results = {}
+    for name, quote_late, trade_late in (("together", 0, 0), ("quotes late", 500, 0), ("trades late", 0, 500)):
+        stream = []
+        for (ts, event, _), after in zip(tape.events, quotes[1:]):
+            is_trade = ts in fills
+            rows = [(ts * step + (trade_late if is_trade else 0), fills.get(ts, [])),
+                    (ts * step + (quote_late if is_trade else 0), [("q", after)])]
+            stream += sorted((r for r in rows if r[1]), key=lambda r: r[0])
+        late = feed(stream, LateQuoteCheck(), start=quotes[0])
+        late.end_segment()
+        results[name] = late.summary()
+    a, b, c = (results[k] for k in ("together", "quotes late", "trades late"))
+    n = a["counts"]["trades"]
+    check(f"rows as written: every trade matched exactly ({n:,} trades)",
+          a["counts"]["unmatched"] == 0 and a["counts"]["changed_exact"] == n > 100)
+    check("quotes 500 ns late: every trade unmatched, then matched within 1 us",
+          b["counts"]["unmatched"] == b["counts"]["trades"] == b["delays"]["late_exact"][0] == n)
+    check("trades 500 ns late: those still at the best price match the quote just before them",
+          c["delays"]["early_exact"][0] == c["counts"]["unmatched"] > 100)
+    truth = cancelled_part(a)[0]
+    for name, s in (("quotes", b), ("trades", c)):
+        same, within = cancelled_part(s)
+        check(f"{name} late: emptied queues look cancelled ({same:.0%}) by timestamp, right ({truth:.0%}) within 1 us",
+              s["emptied_units"].sum() > 0 and same > 0.9 and np.isclose(within[0], truth))
+
+
 HEADER = "#RIC,Domain,Date-Time,Type,Price,Volume,Bid Price,Bid Size,Ask Price,Ask Size"
 EMINI_ROWS = [
     "ESc1,Market Price,2010-05-05T13:00:00.000000000Z,Quote,,,1150.00,20,1150.25,16",   # before the session
@@ -183,6 +248,9 @@ def test_emini_command_on_a_made_up_file():
         with open(out, "rb") as f:
             saved = pickle.load(f)
         s = saved["sums"]["scalars"]
+        late = saved["late_quotes"]["counts"]
+        check("the late-quote check is saved: one trade, whose quote changed by its size at its own timestamp",
+              (late["trades"], late["changed"], late["changed_exact"], late["unmatched"]) == (1, 1, 1, 0))
         check("only sums are saved, in units of 2 contracts", saved["unit"] == 2.0 and set(saved["sums"]) == {"unit", "bins", "moves", "up", "down", "scalars"})
         check(f"3 batches measured: the trade, +8 on the bid, and -10 on the second day ({s['batches']})", s["batches"] == 3)
         check("the batch with a trade without a size is left out", s["skipped_size"] == 1)

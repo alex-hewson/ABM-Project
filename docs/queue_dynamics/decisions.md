@@ -139,6 +139,22 @@ carry on from there, so every D number stays unique.
      **Decided:** groups of 3 and 10 events, to show how much combining events bends each measure.
      That the E-mini has more best-quote changes per trade than the model, even before combining, is
      itself a result of D50.
+- **The late-quote check (22 December 2026).**
+  - **Why.** In the first E-mini results up to 34% of the timestamps with a trade have no change in the
+    best quotes. If a trade's quote update comes at a slightly later timestamp, the trade's batch counts
+    as net limit orders equal to the trade, and the quote's batch as net cancellations; a quote slightly
+    before its trade does the same the other way round. The shares with net limit orders and with net
+    cancellations, and the part of an emptied queue that was cancelled, would then be too large.
+  - **Decided:** the `emini` command also counts, for each trade at the best price whose side's quote
+    does not change at its timestamp (an unmatched trade), how long until that side next changes and
+    whether the queue then falls by exactly the units traded; and, for the first such trade after a
+    change, how long since that change and whether the queue then fell by exactly its units.
+  - **The control** is the same question about the opposite side, which the trade did not touch: how
+    often the units agree by chance.
+  - **For the queues that emptied:** the part cancelled, first counting only trades of the same
+    timestamp, then also unmatched trades just before and trades at the old price just after, within
+    windows of 1 µs to 1 s. A longer window can only lower the part cancelled.
+  - [Open] If late quotes are common, trades and quotes are matched before the measures are taken.
 - **Implementation:**
   - The book reports every limit order, market order and cancellation, after it has changed, to an
     `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).
@@ -155,7 +171,12 @@ carry on from there, so every D number stays unique.
     and figures `queue_dynamics.png` with the groups and `queue_dynamics_events.png` without).
   - In the E-mini, quote rows earlier on a day set the quote in force when the session starts; each day
     starts afresh.
-- **Checked** (`tests/test_queue_dynamics.py`, 19 December 2026):
+  - `analysis/late_quotes.py`: `LateQuoteCheck` is fed the same batches as the `QueueMeter`; its sums are
+    saved with the others in `emini_queue.pkl`.
+- **Checked** (`tests/test_queue_dynamics.py`, 19 December 2026; the late-quote check 22 December):
+  - The late-quote check on a made-up stream with known answers, and on the model's own rows with every
+    quote, or every trade, moved 500 ns later: emptied queues then look cancelled by timestamp, and the
+    1 µs window gives back the true part cancelled.
   - A made-up stream with known answers: the shares, F and D, the queue before and after emptying,
     the refill, the imbalance before each mid-price move and the units per trade.
   - Shuffling the rows within each timestamp gives exactly the same sums.

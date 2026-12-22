@@ -200,12 +200,12 @@ class QueueMeter:
 
 
 class RowBatcher:
-    """Turns rows of trades and quotes, in time order, into batches (one per timestamp) for a
-    QueueMeter. Rows of one timestamp may come in any order. The quote before a batch is the last quote
+    """Turns rows of trades and quotes, in time order, into batches (one per timestamp) for one or more
+    meters (QueueMeter; LateQuoteCheck in analysis/late_quotes.py). Rows of one timestamp may come in any order. The quote before a batch is the last quote
     of the batches before it; a batch with no quote row keeps that quote."""
 
-    def __init__(self, meter: QueueMeter):
-        self.meter = meter
+    def __init__(self, *meters):
+        self.meters = meters
         self.state: Optional[Quote] = None      # the quote in force before the current batch
         self.key = None
         self.after: Optional[Quote] = None
@@ -234,12 +234,13 @@ class RowBatcher:
             self.key = key
 
     def flush(self) -> None:
-        """Hand the current batch to the meter."""
+        """Hand the current batch to the meters."""
         if self.key is None:
             return
         after = self.after if self.after is not None else self.state
         if self.state is not None and after is not None:
-            self.meter.add_batch(self.key, self.state, after, self.trades, self.bad_size)
+            for meter in self.meters:
+                meter.add_batch(self.key, self.state, after, self.trades, self.bad_size)
         self.state = after
         self.key, self.after, self.trades, self.bad_size = None, None, [], False
 
@@ -247,7 +248,8 @@ class RowBatcher:
         """A gap in the data (a new day): the next batch has no quote before it."""
         self.flush()
         self.state = None
-        self.meter.end_segment()
+        for meter in self.meters:
+            meter.end_segment()
 
 
 def combine(summaries: Iterable[dict]) -> dict:
