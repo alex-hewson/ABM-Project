@@ -214,3 +214,57 @@ carry on from there, so every D number stays unique.
     trade without a size left out, and sizes in units of 2 contracts.
   - The tests of the book, the measurement agents, the simulation, the step loop, placement, order
     splitting and the E-mini loader still pass.
+- **Results (22 December 2026).** Both model jobs finished (4 runs of 120,000 steps each); the E-mini with
+  late quotes matched. Figures `results/queue_dynamics/queue_dynamics_events.png` and, with the grouped
+  events, `queue_dynamics.png`.
+
+  | | E-mini | fixed depth, λ₀ = 7 | Bouchaud et al. placement |
+  |---|---|---|---|
+  | units added (net) per unit traded at the best | 1.41 | 0.79 | 1.28 |
+  | units cancelled (net) per unit traded at the best | 1.02 | 0.13 | 0.33 |
+  | mid-price moves per trade | 0.025 | 0.067 | 0.0016 |
+  | units in emptied queues cancelled, not traded | 4% | 0.1% | 0% |
+  | emptied queues that held 8 units or more / 32 or more | 51% / 21% | 0% / 0% | 0% / 0% |
+  | emptied queues refilled at the old price next | 66% | 91% | 80% |
+  | next mid-price move up, at the lowest / highest imbalance | 0.20 / 0.78 | 0.09 / 0.91 | 0.26 / 0.73 |
+
+  | share of batches, by queue size V | V = 1 | 4–7 | 16–31 | 64–127 | 256–511 |
+  |---|---|---|---|---|---|
+  | π_M, E-mini | 0.53 | 0.46 | 0.29 | 0.17 | 0.16 |
+  | π_M, fixed depth | 0.47 | 0.52 | 0.53 | 0.52 | |
+  | π_M, Bouchaud et al. | 0.45 | 0.47 | 0.46 | 0.36 | 0.34 |
+  | π_C, E-mini | 0.12 | 0.19 | 0.29 | 0.42 | 0.47 |
+  | π_C, fixed depth | 0.00 | 0.02 | 0.05 | 0.15 | |
+  | π_C, Bouchaud et al. | 0.00 | 0.00 | 0.03 | 0.15 | 0.32 |
+
+  (V = 1 is the bin from 1 to under 2 units.)
+- **Reading:**
+  - **Queues in the E-mini empty through trades, often large ones.** Hardly any of the units in emptied
+    queues are cancelled, and half of these queues held 8 units or more in the last quote before. In the
+    model every order is one unit, so a queue can only empty from one unit. This answers the open question
+    of D40 and D45: of its two candidates, cancellations or occasional large trades, it is the trades.
+  - **Market orders favour thin queues in the E-mini.** Batches with net limit orders are about as common
+    as batches with a market order at 1 unit (1.1 to 1) and three times as common from 64 to 255 units. In
+    the fixed-depth model the ratio falls instead, from 1.1 to 0.6; with Bouchaud et al. placement it stays
+    at 1.0–1.4. The model's takers do not look at the queue.
+  - **Trades are larger into larger queues:** on average 6.3 units per batch with a trade at V = 32–63 and
+    10.6 at 256–511. At smaller V the queue itself limits the size.
+  - **Cancellations rise with the queue and level off,** as Huang et al. found (π_C about 0.46 from 256
+    units). The model's rise too, since every order is cancelled with the same chance, but they are
+    much rarer, above all at small queues.
+  - **The pull back to a typical size:** F changes sign near 50–60 units in the E-mini and with Bouchaud
+    et al. placement, and near 3 with fixed depth. F leaves out the batches that empty the queue; with
+    them the E-mini's change of sign is lower, near 20–30 units.
+  - **Grouping the model's events** by 3 or 10 does not bring about the E-mini's fall in π_M from the
+    smallest queues, nor its cancellations at small queues.
+- **Limits:**
+  - The shares say what happens to a queue of size V, not how often per second. A lower π_M at large V can
+    come from fewer market orders or from more of the other events.
+  - V is in median trades, which are single fills. A batch with a trade averages 7.5 units in the E-mini
+    against 1 in the model, so part of the gap in F and D comes from this choice of unit. A batch can hold
+    more than one market order.
+  - 1.8% of trades (28,024) are left out by the matching, because their quote change falls in a batch that
+    is left out (a locked or crossed quote, or a trade without a size).
+  - Two days of data, both next to the flash crash of 6 May 2010.
+- **For D51:** the largest differences are the size of the orders, the takers' preference for thin queues,
+  and the number of cancellations. What the agents respond to, and how: **[Open]**.
