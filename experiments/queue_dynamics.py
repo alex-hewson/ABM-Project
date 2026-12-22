@@ -37,12 +37,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 
 from abm.agents.placement import PlacementSettings
 from abm.measurement_agents import QuoteTape
 from analysis.queue_dynamics import BIN_LOWER, QueueMeter, RowBatcher, combine, measures
-from experiments import emini
 from experiments.provenance import git_info
 from experiments.run import RESULTS_DIR
 from experiments.trial import SPLITTING_D42, code_version, load_jobs, run_market
@@ -65,9 +63,11 @@ STYLES = {1: "-", 3: "--", 10: ":"}
 # The E-mini
 # --------------------------------------------------------------------------------------------------- #
 
-def emini_summary(path: Path, days=emini.DAYS, session=emini.SESSION, max_rows: Optional[int] = None,
-                  ric: Optional[str] = None) -> dict:
+def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str] = None) -> dict:
     """The sums of the D50 measures for the E-mini file, one QueueMeter over all the days."""
+    import pandas as pd                  # imported here: the cluster, which runs only the model, has no pandas
+    from experiments import emini
+    days, session = emini.DAYS, emini.SESSION
     meter = QueueMeter(unit=EMINI_UNIT)
     batcher = RowBatcher(meter)
     day_now = None
@@ -262,6 +262,7 @@ def main(argv=None):
         sub.add_argument("--out-dir", type=Path, default=OUT_DIR)
     args = parser.parse_args(argv)
     if args.command == "emini":
+        from experiments import emini    # needs pandas, see emini_summary
         start = time.perf_counter()
         sums = emini_summary(args.path, max_rows=args.max_rows, ric=args.ric)
         args.out.parent.mkdir(parents=True, exist_ok=True)

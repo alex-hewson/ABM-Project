@@ -8,6 +8,8 @@ import contextlib
 import io
 import pickle
 import random
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -189,6 +191,17 @@ def test_emini_command_on_a_made_up_file():
         b = saved["sums"]["bins"]
         check("in units of 2 contracts: the ask of 16 is 8, the bid of 20 is 10, the bid of 40 is 20",
               b["touched"][v_bin(8)] == 2 and b["touched"][v_bin(20)] == 1)
+
+
+def test_model_job_runs_without_pandas():
+    """The cluster has no pandas: only the E-mini command may need it."""
+    code = ("import sys; sys.modules['pandas'] = None\n"            # makes `import pandas` fail
+            "from experiments import queue_dynamics as qd\n"
+            "sums = qd.run_one((0, 0, 60, 20))\n"
+            "assert sorted(sums) == [1, 3, 10] and sums[1]['scalars']['batches'] > 0\n")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                          capture_output=True, text=True)
+    check(f"a model job runs without pandas {done.stderr[-300:]}", done.returncode == 0)
 
 
 def test_model_job_and_collect():
