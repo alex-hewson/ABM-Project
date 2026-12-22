@@ -12,7 +12,9 @@ E-mini and the model (analysis/queue_dynamics.py).
 sums of the measures (results/queue_dynamics/emini_queue.pkl), never rows of the data. Quote rows
 earlier on a day set the quote in force when the session starts; each day starts afresh. Sizes are in
 contracts, divided by the median trade size of 2 contracts. It also checks whether quotes arrive at the
-same timestamp as the trades that caused them (analysis/late_quotes.py), and saves those sums as well.
+same timestamp as the trades that caused them (analysis/late_quotes.py). They often come later, so a
+trade whose side does not change is counted with that side's next change within 100 ms; the measures by
+timestamp alone are printed and saved next to it.
 
 The model: two setups, both with the splitting takers of D42 (alpha 1.6, N 1, f 0.85, q(t) off):
 
@@ -41,7 +43,7 @@ import numpy as np
 
 from abm.agents.placement import PlacementSettings
 from abm.measurement_agents import QuoteTape
-from analysis.late_quotes import LateQuoteCheck, print_check
+from analysis.late_quotes import MATCH_WINDOW, LateQuoteCheck, LateQuoteMatcher, print_check
 from analysis.queue_dynamics import BIN_LOWER, QueueMeter, RowBatcher, combine, measures
 from experiments.provenance import git_info
 from experiments.run import RESULTS_DIR
@@ -65,14 +67,15 @@ STYLES = {1: "-", 3: "--", 10: ":"}
 # The E-mini
 # --------------------------------------------------------------------------------------------------- #
 
-def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str] = None) -> Tuple[dict, dict]:
-    """The sums of the D50 measures and of the late-quote check for the E-mini file, over all the days."""
+def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str] = None) -> Tuple[dict, dict, dict]:
+    """The sums for the E-mini file, over all the days: the D50 measures with late quotes matched to their
+    trades, the same by timestamp alone, and the late-quote check."""
     import pandas as pd                  # imported here: the cluster, which runs only the model, has no pandas
     from experiments import emini
     days, session = emini.DAYS, emini.SESSION
-    meter = QueueMeter(unit=EMINI_UNIT)
+    meter, by_timestamp = QueueMeter(unit=EMINI_UNIT), QueueMeter(unit=EMINI_UNIT)
     late = LateQuoteCheck(unit=EMINI_UNIT)
-    batcher = RowBatcher(meter, late)
+    batcher = RowBatcher(LateQuoteMatcher(meter), by_timestamp, late)
     day_now = None
     contracts = set()
     for chunk in emini.read_chunks(path, max_rows):
@@ -112,7 +115,7 @@ def emini_summary(path: Path, max_rows: Optional[int] = None, ric: Optional[str]
             elif within[i] and not np.isnan(price[i]):
                 batcher.trade(keys[i], round(price[i]), volume[i])
     batcher.end_segment()
-    return meter.summary(), late.summary()
+    return meter.summary(), by_timestamp.summary(), late.summary()
 
 
 # --------------------------------------------------------------------------------------------------- #
@@ -161,6 +164,7 @@ SCALAR_ROWS = [
     ("units traded at the best per trade", "traded_at_best_per_trade", "{:.2f}"),
     ("mid-price moves per trade", "mid_moves_per_trade", "{:.4f}"),
     ("price moves that empty a queue", "share_emptied", "{:.0%}"),
+    ("units in emptied queues cancelled, not traded", "emptied_cancelled", "{:.0%}"),
     ("emptied queues refilled at the old price next", "refilled", "{:.0%}"),
     ("trades away from the best quote", "share_trades_off_best", "{:.1%}"),
 ]
@@ -269,13 +273,14 @@ def main(argv=None):
     if args.command == "emini":
         from experiments import emini    # needs pandas, see emini_summary
         start = time.perf_counter()
-        sums, late = emini_summary(args.path, max_rows=args.max_rows, ric=args.ric)
+        sums, by_timestamp, late = emini_summary(args.path, max_rows=args.max_rows, ric=args.ric)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with open(args.out, "wb") as f:
-            pickle.dump({"sums": sums, "late_quotes": late, "days": list(emini.DAYS), "session": list(emini.SESSION),
+            pickle.dump({"sums": sums, "sums_by_timestamp": by_timestamp, "late_quotes": late,
+                         "match_window_ns": MATCH_WINDOW, "days": list(emini.DAYS), "session": list(emini.SESSION),
                          "unit": EMINI_UNIT, "git": git_info()}, f)
         print(f"read in {time.perf_counter() - start:.0f}s; saved {args.out}")
-        print_tables({"E-mini": measures(sums)})
+        print_tables({"E-mini": measures(sums), "E-mini by timestamp": measures(by_timestamp)})
         print_check(late)
     elif args.command == "list":
         for index, name in enumerate(NAMES):

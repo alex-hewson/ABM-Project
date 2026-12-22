@@ -137,8 +137,8 @@ carry on from there, so every D number stays unique.
      trade, but only about 2 of them change the best quotes, against about 3 quote rows per trade in
      the E-mini. Grouping only lowers the model's number, so it cannot be matched to the E-mini's.
      **Decided:** groups of 3 and 10 events, to show how much combining events bends each measure.
-     That the E-mini has more best-quote changes per trade than the model, even before combining, is
-     itself a result of D50.
+     (Corrected 22 December: this compared rows with changes. Counted per timestamp the E-mini has 1.01
+     best-quote changes per trade, fewer than the model's 2.0 and 2.6 before grouping.)
 - **The late-quote check (22 December 2026).**
   - **Why.** In the first E-mini results up to 34% of the timestamps with a trade have no change in the
     best quotes. If a trade's quote update comes at a slightly later timestamp, the trade's batch counts
@@ -154,7 +154,28 @@ carry on from there, so every D number stays unique.
   - **For the queues that emptied:** the part cancelled, first counting only trades of the same
     timestamp, then also unmatched trades just before and trades at the old price just after, within
     windows of 1 µs to 1 s. A longer window can only lower the part cancelled.
-  - [Open] If late quotes are common, trades and quotes are matched before the measures are taken.
+  - **Result: quotes are often late.** Of the trades at the best price (one per timestamp and side), 28%
+    are unmatched, with 48% of the units traded. For 96% of these the side next changes within 100 ms, and
+    the queue then falls by exactly the units traded in 44% of cases, against 4% by chance. This is
+    the same as for trades whose quote changes at their own timestamp (44%), so nearly all unmatched
+    trades are ordinary trades with a late quote. Beyond 100 ms the agreement drops to 18% (14% by
+    chance). Quotes before their trade are rare (6–8% agree, against 5–7% by chance).
+  - Of the units in emptied queues, 83% look cancelled by timestamp alone, 36% with trades within 10 ms
+    and 7% within 100 ms. The first E-mini results by timestamp alone are therefore not used.
+- **Decided: late quotes are matched to their trades (22 December 2026).**
+  - A trade at a side's best price, in a batch where that side does not change, is counted in the batch
+    in which that side next changes, if that is at most 100 ms later. Otherwise it stays in its own
+    batch: the queue was refilled.
+  - The units need not agree. Over any stretch of time the change in a queue is the net new orders less
+    the trades, so N = ΔV + T still holds.
+  - 100 ms is taken from the check: the agreement holds up to there and drops beyond.
+  - The batches, the quotes and the price moves stay the same; only the trades move. The measures by
+    timestamp alone are saved and printed next to the matched ones.
+  - The model's quotes are never late, so its results stand.
+  - Not covered: quotes that come before their trade (rare), and trades away from the best price in the
+    last quote (7.3% of trades), some of which follow a quote that is late.
+  - [Open] The statistics of D37 and D41–D44 use the last quote before each trade, which can be out of
+    date when trades follow each other quickly. The response function at short lags is the most exposed.
 - **Implementation:**
   - The book reports every limit order, market order and cancellation, after it has changed, to an
     `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).
@@ -172,11 +193,15 @@ carry on from there, so every D number stays unique.
   - In the E-mini, quote rows earlier on a day set the quote in force when the session starts; each day
     starts afresh.
   - `analysis/late_quotes.py`: `LateQuoteCheck` is fed the same batches as the `QueueMeter`; its sums are
-    saved with the others in `emini_queue.pkl`.
+    saved with the others in `emini_queue.pkl`. `LateQuoteMatcher`, in the same file, stands between the
+    `RowBatcher` and the `QueueMeter` and moves the trades; it holds the last 100 ms of batches.
 - **Checked** (`tests/test_queue_dynamics.py`, 19 December 2026; the late-quote check 22 December):
   - The late-quote check on a made-up stream with known answers, and on the model's own rows with every
     quote, or every trade, moved 500 ns later: emptied queues then look cancelled by timestamp, and the
     1 µs window gives back the true part cancelled.
+  - The matching on a made-up stream with known answers (a quote exactly 100 ms late is matched, one
+    101 ms late is not; no trade lost or counted twice), and on the model's rows: with every quote 500 ns
+    late it gives back every true sum by queue size exactly, and with no late quotes it changes nothing.
   - A made-up stream with known answers: the shares, F and D, the queue before and after emptying,
     the refill, the imbalance before each mid-price move and the units per trade.
   - Shuffling the rows within each timestamp gives exactly the same sums.

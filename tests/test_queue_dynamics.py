@@ -18,7 +18,7 @@ import numpy as np
 from abm.agents.placement import PlacementSettings
 from abm.measurement_agents import QuoteTape
 from abm.simulation import run_simulation
-from analysis.late_quotes import LateQuoteCheck, cancelled_part
+from analysis.late_quotes import LateQuoteCheck, LateQuoteMatcher, cancelled_part
 from analysis.queue_dynamics import BID, ASK, QueueMeter, RowBatcher, combine, measures, v_bin
 from experiments import queue_dynamics as qd
 from tests.test_measurement_agents import whole_run_fingerprint
@@ -187,6 +187,32 @@ def test_late_quote_check_known_stream():
     check("a longer window never adds to the cancelled part", np.all(np.diff(within) <= 1e-12))
 
 
+def test_late_quotes_matched_known_stream():
+    """A trade whose quote comes late counts with it; one whose side stays put for over 100 ms does not move."""
+    ms = 1_000_000
+    stream = [
+        (1 * ms, [("t", 101, 3), ("t", 100, 2)]),                  # both sides hit; neither quote has changed yet
+        (2 * ms, [("q", (100, 10, 101, 5))]),                      # the ask's quote: 8 -> 5
+        (101 * ms, [("q", (100, 8, 101, 5))]),                     # the bid's quote, 100 ms after the trade: 10 -> 8
+        (300 * ms, [("t", 101, 1)]),                               # no change within 100 ms: refilled at once
+        (401 * ms, [("q", (100, 8, 101, 4))]),                     # 101 ms later: a cancellation
+        (500 * ms, [("t", 101, 4)]), (501 * ms, [("t", 101, 1)]),  # two trades empty the ask of 4 (1 of them hidden)
+        (502 * ms, [("q", (100, 8, 102, 6))]),
+    ]
+    meter = QueueMeter(keep_log=True)
+    feed(stream, LateQuoteMatcher(meter)).end_segment()
+    check("(key, side, dV, T, N) at an unchanged best price",
+          meter.log == [(2 * ms, ASK, -3, 3, 0), (101 * ms, BID, -2, 2, 0), (300 * ms, ASK, 0, 1, 1), (401 * ms, ASK, -1, 0, -1)])
+    b, s = meter.bins, meter.scalars
+    check("the emptied ask of 4 was traded, not cancelled",
+          b["emptied"].sum() == 1 and measures(meter.summary())["emptied_cancelled"] <= 0)
+    check("no trade is lost and none is counted twice", s["trades"] == 5 and s["trade_units"] == 11 and b["sum_traded"].sum() == 11)
+    plain = QueueMeter()
+    feed(stream, plain).end_segment()
+    check("the batches, quote changes and moves of the mid-price stay as they were",
+          all(plain.scalars[k] == s[k] for k in ("batches", "quote_changes", "mid_moves", "emptied", "improved")))
+
+
 def test_late_quote_check_on_the_model():
     """The model's own rows, with the quote after each market order moved to a later (or the trade to a
     later) timestamp: the check must see it, and recover what was traded from the queues that emptied."""
@@ -197,7 +223,7 @@ def test_late_quote_check_on_the_model():
         fills.setdefault(ts, []).append(("t", price, size))
     quotes = [q for _, _, q in tape.events]
     step = 1_000_000                                               # events 1 ms apart
-    results = {}
+    results, matches = {}, {}
     for name, quote_late, trade_late in (("together", 0, 0), ("quotes late", 500, 0), ("trades late", 0, 500)):
         stream = []
         for (ts, event, _), after in zip(tape.events, quotes[1:]):
@@ -205,9 +231,15 @@ def test_late_quote_check_on_the_model():
             rows = [(ts * step + (trade_late if is_trade else 0), fills.get(ts, [])),
                     (ts * step + (quote_late if is_trade else 0), [("q", after)])]
             stream += sorted((r for r in rows if r[1]), key=lambda r: r[0])
-        late = feed(stream, LateQuoteCheck(), start=quotes[0])
-        late.end_segment()
+        late, matched = LateQuoteCheck(), QueueMeter()
+        batcher = RowBatcher(late, LateQuoteMatcher(matched, window=1_000))
+        batcher.set_state(quotes[0])
+        for key, rows in stream:
+            for row in rows:
+                batcher.quote(key, row[1]) if row[0] == "q" else batcher.trade(key, row[1], row[2])
+        batcher.end_segment()
         results[name] = late.summary()
+        matches[name] = matched.summary()
     a, b, c = (results[k] for k in ("together", "quotes late", "trades late"))
     n = a["counts"]["trades"]
     check(f"rows as written: every trade matched exactly ({n:,} trades)",
@@ -217,6 +249,15 @@ def test_late_quote_check_on_the_model():
     check("trades 500 ns late: those still at the best price match the quote just before them",
           c["delays"]["early_exact"][0] == c["counts"]["unmatched"] > 100)
     truth = cancelled_part(a)[0]
+    true, late = matches["together"], matches["quotes late"]
+    check("quotes 500 ns late, matched to their trades: every sum by queue size is the true one",
+          all(np.array_equal(true["bins"][k], late["bins"][k]) for k in true["bins"])
+          and all(np.array_equal(true["moves"][k], late["moves"][k]) for k in true["moves"]))
+    plain = QueueMeter()
+    feed([(ts, fills.get(ts, []) + [("q", q)]) for (ts, _, _), q in zip(tape.events, quotes[1:])], plain, start=quotes[0]).end_segment()
+    check("matching changes nothing when no quote is late",
+          all(np.array_equal(plain.bins[k], true["bins"][k]) for k in plain.bins) and plain.scalars == true["scalars"]
+          and np.array_equal(plain.up, true["up"]))
     for name, s in (("quotes", b), ("trades", c)):
         same, within = cancelled_part(s)
         check(f"{name} late: emptied queues look cancelled ({same:.0%}) by timestamp, right ({truth:.0%}) within 1 us",

@@ -201,7 +201,7 @@ class QueueMeter:
 
 class RowBatcher:
     """Turns rows of trades and quotes, in time order, into batches (one per timestamp) for one or more
-    meters (QueueMeter; LateQuoteCheck in analysis/late_quotes.py). Rows of one timestamp may come in any order. The quote before a batch is the last quote
+    meters (QueueMeter; LateQuoteCheck and LateQuoteMatcher in analysis/late_quotes.py). Rows of one timestamp may come in any order. The quote before a batch is the last quote
     of the batches before it; a batch with no quote row keeps that quote."""
 
     def __init__(self, *meters):
@@ -277,6 +277,9 @@ def measures(summary: dict, min_batches: int = 50) -> dict:
     same = np.where(b["same"] >= min_batches, b["same"], 0)
     trades = s["trades"]
     emptied_next = s["refilled"] + s["stepped_on"]
+    # the units traded and cancelled (net) in the batches that emptied a queue: all batches less the others
+    emptied_traded = float((b["sum_traded"] - b["sum_t"]).sum())
+    emptied_cancelled = float((b["sum_cancelled"] - b["sum_added"] + b["sum_n"]).sum())
     return {
         "unit": summary["unit"],
         "v_lower": BIN_LOWER, "v_mean": _ratio(b["sum_v"], same), "touched": b["touched"], "same": b["same"],
@@ -295,6 +298,7 @@ def measures(summary: dict, min_batches: int = 50) -> dict:
         "share_trades_off_best": s["trades_off_best"] / trades if trades else float("nan"),
         "emptied_from": m["emptied_from"], "after_emptied": m["after_emptied"], "after_improved": m["after_improved"],
         "share_emptied": s["emptied"] / (s["emptied"] + s["improved"]) if s["emptied"] + s["improved"] else float("nan"),
+        "emptied_cancelled": emptied_cancelled / (emptied_traded + emptied_cancelled) if s["emptied"] else float("nan"),
         "refilled": s["refilled"] / emptied_next if emptied_next else float("nan"),
         "imbalance_mid": (IMBALANCE_EDGES[:-1] + IMBALANCE_EDGES[1:]) / 2,
         "p_up": _ratio(summary["up"], summary["up"] + summary["down"]),

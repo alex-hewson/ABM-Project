@@ -24,12 +24,16 @@ the same the other way round. LateQuoteCheck is fed the same batches as the Queu
                                come back. The rest was cancelled. With a longer window more trades are
                                counted, so the part cancelled can only fall.
 
+The check found that they often arrive later (D50), so LateQuoteMatcher puts a trade and its late quote
+into the same batch before the QueueMeter measures them.
+
 Keys are timestamps in nanoseconds. Only sums are kept.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import deque
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -44,11 +48,60 @@ COUNTS = ("batches", "keys_whole_us", "keys_whole_ms", "trades", "changed", "cha
           "unmatched_units", "never_changed", "early_asked")
 DELAYS = ("late", "late_exact", "late_control", "late_control_exact",
           "early", "early_exact", "early_control", "early_control_exact")
+MATCH_WINDOW = 100_000_000                                               # LateQuoteMatcher: 100 ms, in ns (D50)
 
 
 def delay_bin(ns: int) -> int:
     """The first window that holds a delay (N_DELAYS - 1 if it is longer than all of them)."""
     return bisect_left(_WINDOWS, ns)
+
+
+class LateQuoteMatcher:
+    """Stands between a RowBatcher and its meters. Trades at a side's best price in a batch where that side
+    does not change are moved to the batch in which that side next changes, if it comes within `window`
+    nanoseconds; otherwise they stay where they are (the queue was refilled). The change in a queue is
+    always net new orders less trades over the same stretch of time, so the units need not agree.
+
+    Batches are passed on in their order, unchanged but for the trades, once no trade of theirs can still
+    move. A trade that moves to a batch the meter leaves out (a crossed quote, a trade without a size) is
+    left out with it."""
+
+    def __init__(self, *meters, window: int = MATCH_WINDOW):
+        self.meters = meters
+        self.window = window
+        self._batches: deque = deque()                       # [key, before, after, trades, bad_size], oldest first
+        self._waiting: List[List[list]] = [[], []]           # per side: batches with trades waiting for it to change
+
+    def add_batch(self, key, before: Quote, after: Quote, trades: Sequence[Tuple[float, float]],
+                  bad_size: bool = False) -> None:
+        batch = [int(key), before, after, list(trades), bad_size]
+        self._batches.append(batch)
+        usable = valid(before) and not bad_size
+        for side in (BID, ASK):
+            price = before[2 * side]
+            if before[2 * side:2 * side + 2] != after[2 * side:2 * side + 2]:
+                for earlier in self._waiting[side]:
+                    if batch[0] - earlier[0] <= self.window:
+                        batch[3] += [t for t in earlier[3] if t[0] == price]
+                        earlier[3] = [t for t in earlier[3] if t[0] != price]
+                self._waiting[side] = []
+            elif usable and any(p == price for p, _ in trades):
+                self._waiting[side].append(batch)
+        while self._batches and batch[0] - self._batches[0][0] > self.window:
+            self._pass_on()
+
+    def _pass_on(self) -> None:
+        batch = self._batches.popleft()
+        for meter in self.meters:
+            meter.add_batch(*batch)
+
+    def end_segment(self) -> None:
+        """A gap in the data: trades still waiting stay in their own batches."""
+        while self._batches:
+            self._pass_on()
+        self._waiting = [[], []]
+        for meter in self.meters:
+            meter.end_segment()
 
 
 class LateQuoteCheck:
