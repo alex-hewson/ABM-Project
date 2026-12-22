@@ -297,7 +297,7 @@ def summary_rows(facts: dict) -> List[tuple]:
         if "response" in facts:
             rows += response_rows(facts["response"]["per_trade"], "response R(l), ticks")
             if "per_order" in facts["response"]:
-                rows += response_rows(facts["response"]["per_order"], "same, fills of one order merged")
+                rows += response_rows(facts["response"]["per_order"], "response R(l) per order, ticks")
         if "orders" in g:
             o = g["orders"]
             for lag in (1, 10, 100, 1000):

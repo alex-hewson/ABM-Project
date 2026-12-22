@@ -176,13 +176,33 @@ carry on from there, so every D number stays unique.
     last quote (7.3% of trades), some of which follow a quote that is late.
   - [Open] The statistics of D37 and D41–D44 use the last quote before each trade, which can be out of
     date when trades follow each other quickly. The response function at short lags is the most exposed.
-    **Check built (22 December 2026), result to come:** `python -m experiments.emini late-quotes PATH`
+    **Check (22 December 2026):** `python -m experiments.emini late-quotes PATH`
     computes every statistic of `stats` with the quote before each trade taken in three ways: the last
     quote row, as in D37 (which must repeat the saved statistics exactly); the last quote with an
     earlier timestamp; and the same with late quotes moved back to just after the trade that caused them
     (up to 100 ms, as above). In the model with 30% of the quotes after market orders made late, moving
     them back cuts the trades with a wrong mid-price from 5.2% to 1.2%
     (`tests/test_emini_late_quotes.py`).
+
+    | | last row (D37) | earlier timestamp | late quotes moved |
+    |---|---|---|---|
+    | first fills at the best bid or ask | 97.1% | 96.9% | 98.5% |
+    | trades with another mid-price than by the last row | | 1.1% | 6.1% |
+    | kurtosis at 1, 10, 100, 1,000 trades | 60.9, 8.6, 3.5, 2.9 | 67.5, 8.7, 3.5, 2.9 | 67.1, 8.7, 3.4, 2.9 |
+    | H(10), H(950) | 0.41, 0.51 | 0.41, 0.51 | 0.41, 0.52 |
+    | autocorrelation of trade-to-trade changes, lag 1 | −0.06 | −0.02 | −0.02 |
+    | ρ₁₀₀ | −0.01 | −0.01 | 0.00 |
+    | sign autocorrelation per order, lags 1, 10, 100, 1,000 | 0.45, 0.08, 0.032, 0.002 | 0.46, 0.08, 0.034, 0.002 | 0.46, 0.08, 0.033, 0.003 |
+    | R per order at 1, 100, 10,000 | 0.059, 0.350, 0.590 | 0.054, 0.349, 0.584 | 0.053, 0.315, 0.549 |
+    | mean spread; at one tick | 1.02; 99% | 1.01; 99% | 1.06; 96% |
+    | next mid-price change the other way; exactly undone | 71%; 58% | 66%; 54% | 65%; 52% |
+
+    **Result:** the last row repeats the saved statistics exactly, and no conclusion of D37–D46 changes: the
+    E-mini passes all three D38 tests in every version. The lag-1 autocorrelation is the only
+    statistic that changes by a large factor: it is a third as large without the quotes that share their
+    trade's timestamp. The response at 100 to 10,000 trades is 7–10% smaller with late quotes moved, still
+    about six times the model's at λ₀ = 7. Some of the wider spread in the last column comes from moving
+    one side of the quote before the other. [Open] Which version to report.
 - **Implementation:**
   - The book reports every limit order, market order and cancellation, after it has changed, to an
     `on_event` hook (`BookEvent`, `abm/orderbook.py`), as it reports trades to `on_trade` (D49).

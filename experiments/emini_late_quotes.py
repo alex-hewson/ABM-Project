@@ -86,11 +86,13 @@ def quote_quality(segments: List[dict], now: List[dict]) -> dict:
             "locked": float(np.mean(half <= 0)), "mid_differs": float(np.mean(mid != join("mid", now)))}
 
 
-def same_numbers(a, b) -> bool:
-    """Whether two sets of statistics hold the same numbers."""
-    if isinstance(a, dict):
-        return isinstance(b, dict) and a.keys() == b.keys() and all(same_numbers(a[k], b[k]) for k in a)
-    return bool(np.allclose(np.asarray(a, dtype=float), np.asarray(b, dtype=float), rtol=1e-9, atol=1e-12, equal_nan=True))
+def same_numbers(new, saved) -> bool:
+    """Whether every number in the saved statistics is the same in the new ones. Entries that only the new
+    ones have, added to the code since the others were saved, are not compared."""
+    if isinstance(saved, dict):
+        return isinstance(new, dict) and all(k in new and same_numbers(new[k], saved[k]) for k in saved)
+    a, b = np.asarray(new, dtype=float), np.asarray(saved, dtype=float)
+    return a.shape == b.shape and bool(np.allclose(a, b, rtol=1e-9, atol=1e-12, equal_nan=True))
 
 
 def late_quotes(path: Path, out: Path = OUT, days=emini.DAYS, session=emini.SESSION, max_rows: Optional[int] = None,

@@ -15,8 +15,9 @@ import numpy as np
 from abm.measurement_agents import QuoteTape
 from abm.simulation import run_simulation
 from analysis.late_quotes import quotes_before_trades
+from analysis.stylised import summary_rows
 from experiments import emini
-from experiments.emini_late_quotes import late_quotes
+from experiments.emini_late_quotes import late_quotes, same_numbers
 from tests.test_emini import HEADER
 
 MS = 1_000_000
@@ -113,6 +114,14 @@ def test_model_with_late_quotes():
     check(f"trades with a wrong mid-price: {wrong}", wrong["late quotes moved"] < 0.5 * wrong["last row"] and wrong["last row"] > 0.01)
 
 
+def test_same_numbers():
+    saved = {"a": 1.0, "b": {"c": np.array([1.0, np.nan])}}
+    check("equal, also with an entry added since", same_numbers({"a": 1.0, "b": {"c": np.array([1.0, np.nan]), "new": 2}}, saved))
+    check("a changed, missing or resized entry is found",
+          not same_numbers({"a": 1.1, "b": saved["b"]}, saved) and not same_numbers({"a": 1.0}, saved)
+          and not same_numbers({"a": 1.0, "b": {"c": np.array([1.0])}}, saved))
+
+
 def test_command_repeats_stats():
     rng = np.random.default_rng(3)
     lines, t, bid = [HEADER], 0, 1150.0
@@ -137,6 +146,8 @@ def test_command_repeats_stats():
             kept = pickle.load(f)
     check("'last row' repeats `stats` exactly", "statistics saved in" in text.getvalue() and ": yes" in text.getvalue())
     check("the three versions are saved", list(kept["facts"]) == ["last row", "earlier timestamp", "late quotes moved"])
+    labels = [label for label, _ in summary_rows(kept["facts"]["last row"])]
+    check("no two rows of the table share a label", len(labels) == len(set(labels)))
     check("no row of the data is printed", not any(line in text.getvalue() for line in lines[1:]))
 
 
